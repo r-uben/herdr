@@ -640,6 +640,7 @@ impl App {
             pane_scrollbars: config.ui.pane_scrollbars,
             pane_gaps: config.ui.pane_gaps,
             show_agent_labels_on_pane_borders: config.ui.show_agent_labels_on_pane_borders,
+            pane_focus_markers: config.ui.pane_focus_markers,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
             tab_bar_position: config.ui.tab_bar_position,
             pane_history_persistence: config.experimental.pane_history,
@@ -1458,6 +1459,7 @@ impl App {
                 self.state.pane_gaps = config.ui.pane_gaps;
                 self.state.show_agent_labels_on_pane_borders =
                     config.ui.show_agent_labels_on_pane_borders;
+                self.state.pane_focus_markers = config.ui.pane_focus_markers;
                 self.state.hide_tab_bar_when_single_tab = config.ui.hide_tab_bar_when_single_tab;
                 self.state.tab_bar_position = config.ui.tab_bar_position;
                 self.state.agent_panel_sort =
@@ -2997,6 +2999,54 @@ mod tests {
         assert_eq!(toast.kind, crate::app::state::ToastKind::UpdateInstalled);
         assert_eq!(toast.title, "reloaded config");
         assert_eq!(toast.context, "using config.toml");
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reload_config_updates_pane_border_theme_tokens_and_restores_fallbacks() {
+        let _guard = config_env_lock().lock().unwrap();
+        let path = temp_config_path("reload-config-pane-border-theme");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "[ui]\npane_focus_markers = true\n[theme]\nname = \"kanagawa\"\n[theme.custom]\noverlay0 = \"#010203\"\naccent = \"#040506\"\npane_border = \"#070809\"\npane_border_focused = \"#0a0b0c\"\n",
+        )
+        .unwrap();
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+
+        let mut app = test_app();
+        let report = app.reload_config();
+
+        assert_eq!(report.status, crate::config::ConfigReloadStatus::Applied);
+        assert!(app.state.pane_focus_markers);
+        assert_eq!(
+            app.state.palette.pane_border_color(),
+            ratatui::style::Color::Rgb(7, 8, 9)
+        );
+        assert_eq!(
+            app.state.palette.pane_border_focused_color(),
+            ratatui::style::Color::Rgb(10, 11, 12)
+        );
+
+        std::fs::write(
+            &path,
+            "[theme]\nname = \"kanagawa\"\n[theme.custom]\noverlay0 = \"#0d0e0f\"\naccent = \"#101112\"\n",
+        )
+        .unwrap();
+        let report = app.reload_config();
+
+        assert_eq!(report.status, crate::config::ConfigReloadStatus::Applied);
+        assert!(!app.state.pane_focus_markers);
+        assert_eq!(
+            app.state.palette.pane_border_color(),
+            ratatui::style::Color::Rgb(13, 14, 15)
+        );
+        assert_eq!(
+            app.state.palette.pane_border_focused_color(),
+            ratatui::style::Color::Rgb(16, 17, 18)
+        );
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

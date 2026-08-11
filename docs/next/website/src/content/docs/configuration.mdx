@@ -252,6 +252,8 @@ You can override individual colors:
 [theme.custom]
 sidebar_bg = "#181825"
 panel_bg = "reset"
+pane_border = "#313244"
+pane_border_focused = "#585b70"
 accent = "#a6e3a1"
 green = "#a6e3a1"
 blue = "#89b4fa"
@@ -260,6 +262,15 @@ yellow = "#f9e2af"
 ```
 
 `sidebar_bg` optionally gives the desktop sidebar its own background. When omitted, the sidebar keeps the host terminal background.
+
+`pane_border` and `pane_border_focused` optionally style inactive and focused split-pane borders without changing other UI colors. When omitted, they follow the final `overlay0` and `accent` tokens respectively. To identify the focused pane without brightening its full outline, enable inward arrows on its internal edges:
+
+```toml
+[ui]
+pane_focus_markers = true
+```
+
+The arrows point into the focused pane and use the accent color. External edges and single-pane layouts remain unmarked.
 
 Color values accept hex, named colors, `rgb(r,g,b)`, or reset aliases like `reset`, `default`, `none`, and `transparent`.
 

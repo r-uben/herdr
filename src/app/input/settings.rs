@@ -479,6 +479,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+    use ratatui::style::Color;
 
     use super::super::{app_for_mouse_test, mouse, state_with_workspaces};
     use super::*;
@@ -486,6 +487,13 @@ mod tests {
     #[test]
     fn settings_cancel_restores_previewed_theme_from_other_sections() {
         let mut state = state_with_workspaces(&["test"]);
+        state.palette.pane_border = Some(ratatui::style::Color::Rgb(1, 2, 3));
+        state.palette.pane_border_focused = Some(ratatui::style::Color::Rgb(4, 5, 6));
+        state.theme_runtime.custom = Some(crate::config::CustomThemeColors {
+            pane_border: Some("#010203".to_string()),
+            pane_border_focused: Some("#040506".to_string()),
+            ..Default::default()
+        });
         let original_palette = state.palette.clone();
         let original_theme = state.theme_name.clone();
 
@@ -495,6 +503,11 @@ mod tests {
             KeyEvent::new(KeyCode::Down, KeyModifiers::empty()),
         );
         assert_ne!(state.theme_name, original_theme);
+        assert_eq!(state.palette.pane_border_color(), Color::Rgb(1, 2, 3));
+        assert_eq!(
+            state.palette.pane_border_focused_color(),
+            Color::Rgb(4, 5, 6)
+        );
 
         update_settings_state(
             &mut state,
@@ -512,8 +525,7 @@ mod tests {
 
         assert_eq!(state.mode, Mode::Terminal);
         assert_eq!(state.theme_name, original_theme);
-        assert_eq!(state.palette.accent, original_palette.accent);
-        assert_eq!(state.palette.panel_bg, original_palette.panel_bg);
+        assert_eq!(state.palette, original_palette);
     }
 
     #[test]

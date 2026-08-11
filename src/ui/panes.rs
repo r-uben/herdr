@@ -1,4 +1,5 @@
 use ratatui::{
+    buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -89,13 +90,7 @@ fn shrink_for_one_cell_gap(size: u16) -> u16 {
     }
 }
 
-pub(crate) fn apply_pane_chrome(
-    panes: Vec<PaneInfo>,
-    pane_borders: bool,
-    pane_gaps: bool,
-    pane_outer_borders: bool,
-) -> Vec<PaneInfo> {
-    let multi_pane = panes.len() > 1;
+fn outer_bounds(panes: &[PaneInfo]) -> (u16, u16, u16, u16) {
     let outer_left = panes.iter().map(|info| info.rect.x).min().unwrap_or(0);
     let outer_top = panes.iter().map(|info| info.rect.y).min().unwrap_or(0);
     let outer_right = panes
@@ -108,6 +103,17 @@ pub(crate) fn apply_pane_chrome(
         .map(|info| info.rect.y.saturating_add(info.rect.height))
         .max()
         .unwrap_or(0);
+    (outer_left, outer_top, outer_right, outer_bottom)
+}
+
+pub(crate) fn apply_pane_chrome(
+    panes: Vec<PaneInfo>,
+    pane_borders: bool,
+    pane_gaps: bool,
+    pane_outer_borders: bool,
+) -> Vec<PaneInfo> {
+    let multi_pane = panes.len() > 1;
+    let (outer_left, outer_top, outer_right, outer_bottom) = outer_bounds(&panes);
     panes
         .iter()
         .cloned()
@@ -498,6 +504,8 @@ fn render_pane_borders(
     }
     add_split_border_cells(app.pane_gaps, split_borders, &mut cells);
 
+    let border_color = app.palette.pane_border_color();
+    let focused_border_color = app.palette.pane_border_focused_color();
     let buf = frame.buffer_mut();
     let area = buf.area;
     for ((x, y), line) in cells {
@@ -518,14 +526,91 @@ fn render_pane_borders(
         let cell = &mut buf[(x, y)];
         cell.set_symbol(symbol);
         let color = if focused {
-            app.palette.accent
+            focused_border_color
         } else {
-            app.palette.overlay0
+            border_color
         };
         cell.set_style(Style::default().fg(color));
     }
 
     render_pane_border_titles(app, ws, pane_infos, frame);
+    render_pane_focus_markers(app, ws, pane_infos, frame);
+}
+
+const FOCUS_MARKER_LEFT: &str = "▶";
+const FOCUS_MARKER_RIGHT: &str = "◀";
+const FOCUS_MARKER_TOP: &str = "▼";
+const FOCUS_MARKER_BOTTOM: &str = "▲";
+const FOCUS_MARKER_MIN_EXTENT: u16 = 3;
+
+fn render_pane_focus_markers(
+    app: &AppState,
+    ws: &crate::workspace::Workspace,
+    pane_infos: &[PaneInfo],
+    frame: &mut Frame,
+) {
+    if !app.pane_focus_markers || pane_infos.len() <= 1 {
+        return;
+    }
+    let Some(info) = pane_infos.iter().find(|info| info.is_focused) else {
+        return;
+    };
+    let rect = info.rect;
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+
+    let (outer_left, outer_top, outer_right, outer_bottom) = outer_bounds(pane_infos);
+    let right = rect.x.saturating_add(rect.width);
+    let bottom = rect.y.saturating_add(rect.height);
+    let style = Style::default()
+        .fg(app.palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let area = frame.area();
+    let buf = frame.buffer_mut();
+
+    if rect.height >= FOCUS_MARKER_MIN_EXTENT {
+        let mid_y = rect.y.saturating_add(rect.height / 2);
+        if rect.x > outer_left {
+            set_marker_cell(buf, area, rect.x, mid_y, FOCUS_MARKER_LEFT, style);
+        }
+        if right < outer_right {
+            let x = if app.pane_gaps {
+                right.saturating_sub(1)
+            } else {
+                right
+            };
+            set_marker_cell(buf, area, x, mid_y, FOCUS_MARKER_RIGHT, style);
+        }
+    }
+
+    if rect.width >= FOCUS_MARKER_MIN_EXTENT {
+        let mid_x = rect.x.saturating_add(rect.width / 2);
+        if rect.y > outer_top && pane_border_title_text(app, ws, info).is_none() {
+            set_marker_cell(buf, area, mid_x, rect.y, FOCUS_MARKER_TOP, style);
+        }
+        if bottom < outer_bottom {
+            let y = if app.pane_gaps {
+                bottom.saturating_sub(1)
+            } else {
+                bottom
+            };
+            set_marker_cell(buf, area, mid_x, y, FOCUS_MARKER_BOTTOM, style);
+        }
+    }
+}
+
+fn set_marker_cell(buf: &mut Buffer, area: Rect, x: u16, y: u16, symbol: &str, style: Style) {
+    if x < area.x
+        || x >= area.x.saturating_add(area.width)
+        || y < area.y
+        || y >= area.y.saturating_add(area.height)
+    {
+        return;
+    }
+    let cell = &mut buf[(x, y)];
+    cell.set_symbol(symbol);
+    cell.set_style(style);
 }
 
 fn add_split_border_cells(
@@ -650,24 +735,32 @@ fn line_touches_pane(x: u16, y: u16, info: &PaneInfo, pane_gaps: bool) -> bool {
         || (x == shared_right && y == shared_bottom)
 }
 
+fn pane_border_title_text(
+    app: &AppState,
+    ws: &crate::workspace::Workspace,
+    info: &PaneInfo,
+) -> Option<String> {
+    if !info.borders.contains(Borders::TOP) || info.rect.width <= 4 {
+        return None;
+    }
+    ws.pane_state(info.id)
+        .and_then(|pane| app.terminals.get(&pane.attached_terminal_id))
+        .and_then(|terminal| terminal.border_label(app.show_agent_labels_on_pane_borders))
+        .and_then(|label| pane_border_title(&label, info.rect.width, info.is_focused))
+}
+
 fn render_pane_border_titles(
     app: &AppState,
     ws: &crate::workspace::Workspace,
     pane_infos: &[PaneInfo],
     frame: &mut Frame,
 ) {
+    let border_color = app.palette.pane_border_color();
+    let focused_border_color = app.palette.pane_border_focused_color();
     let buf = frame.buffer_mut();
     let area = buf.area;
     for info in pane_infos {
-        if !info.borders.contains(Borders::TOP) || info.rect.width <= 4 {
-            continue;
-        }
-        let Some(title) = ws
-            .pane_state(info.id)
-            .and_then(|pane| app.terminals.get(&pane.attached_terminal_id))
-            .and_then(|terminal| terminal.border_label(app.show_agent_labels_on_pane_borders))
-            .and_then(|label| pane_border_title(&label, info.rect.width, info.is_focused))
-        else {
+        let Some(title) = pane_border_title_text(app, ws, info) else {
             continue;
         };
         let y = info.rect.y;
@@ -685,9 +778,9 @@ fn render_pane_border_titles(
             continue;
         }
         let color = if info.is_focused {
-            app.palette.accent
+            focused_border_color
         } else {
-            app.palette.overlay0
+            border_color
         };
         let mut style = Style::default().fg(color);
         if info.is_focused {
@@ -1052,6 +1145,8 @@ mod tests {
     #[test]
     fn pane_border_renderer_places_adjacent_cjk_by_display_width() {
         let mut app = AppState::test_new();
+        app.palette.pane_border = Some(ratatui::style::Color::Rgb(1, 2, 3));
+        app.palette.pane_border_focused = Some(ratatui::style::Color::Rgb(4, 5, 6));
         app.mode = Mode::Terminal;
         app.view.terminal_area = Rect::new(0, 0, 12, 3);
         let ws = Workspace::test_new("test");
@@ -1080,6 +1175,10 @@ mod tests {
         assert_eq!(buffer[(4, 0)].symbol(), "模");
         assert_eq!(buffer[(5, 0)].symbol(), " ");
         assert_eq!(buffer[(6, 0)].symbol(), "块");
+        assert_eq!(
+            buffer[(4, 0)].style().fg,
+            Some(app.palette.pane_border_color())
+        );
     }
 
     #[test]
@@ -1208,6 +1307,8 @@ mod tests {
     #[test]
     fn global_pane_border_renderer_composes_junctions_and_focus_style() {
         let mut app = AppState::test_new();
+        app.palette.pane_border = Some(ratatui::style::Color::Rgb(1, 2, 3));
+        app.palette.pane_border_focused = Some(ratatui::style::Color::Rgb(4, 5, 6));
         app.mode = Mode::Terminal;
         app.view.terminal_area = Rect::new(0, 0, 4, 4);
         app.view.pane_infos = vec![
@@ -1270,9 +1371,20 @@ mod tests {
 
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(2, 2)].symbol(), "┼");
-        assert_eq!(buffer[(2, 2)].style().fg, Some(app.palette.accent));
+        assert_eq!(
+            buffer[(2, 2)].style().fg,
+            Some(app.palette.pane_border_focused_color())
+        );
         assert_eq!(buffer[(2, 1)].symbol(), "│");
-        assert_eq!(buffer[(2, 1)].style().fg, Some(app.palette.accent));
+        assert_eq!(
+            buffer[(2, 1)].style().fg,
+            Some(app.palette.pane_border_focused_color())
+        );
+        assert_eq!(buffer[(3, 1)].symbol(), "│");
+        assert_eq!(
+            buffer[(3, 1)].style().fg,
+            Some(app.palette.pane_border_color())
+        );
     }
 
     #[test]
@@ -1308,8 +1420,252 @@ mod tests {
             .unwrap();
 
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(1, 1)].style().fg, Some(app.palette.accent));
-        assert_eq!(buffer[(2, 1)].style().fg, Some(app.palette.overlay0));
+        assert_eq!(
+            buffer[(1, 1)].style().fg,
+            Some(app.palette.pane_border_focused_color())
+        );
+        assert_eq!(
+            buffer[(2, 1)].style().fg,
+            Some(app.palette.pane_border_color())
+        );
+    }
+
+    fn two_pane_split(width: u16, height: u16, split_at: u16, pane_gaps: bool) -> Vec<PaneInfo> {
+        let left_borders = if pane_gaps {
+            Borders::ALL
+        } else {
+            Borders::TOP | Borders::LEFT | Borders::BOTTOM
+        };
+        vec![
+            PaneInfo {
+                id: PaneId::from_raw(1),
+                rect: Rect::new(0, 0, split_at, height),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: left_borders,
+                is_focused: true,
+            },
+            PaneInfo {
+                id: PaneId::from_raw(2),
+                rect: Rect::new(split_at, 0, width - split_at, height),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::ALL,
+                is_focused: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn focus_markers_are_disabled_by_default() {
+        let mut app = AppState::test_new();
+        app.mode = Mode::Terminal;
+        app.view.terminal_area = Rect::new(0, 0, 7, 5);
+        app.view.pane_infos = two_pane_split(7, 5, 3, false);
+        let ws = Workspace::test_new("test");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(7, 5)).unwrap();
+
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+
+        assert_eq!(terminal.backend().buffer()[(3, 2)].symbol(), "│");
+    }
+
+    #[test]
+    fn focus_marker_points_into_focused_pane_on_shared_divider() {
+        let mut app = AppState::test_new();
+        app.mode = Mode::Terminal;
+        app.pane_focus_markers = true;
+        app.view.terminal_area = Rect::new(0, 0, 7, 5);
+        app.view.pane_infos = two_pane_split(7, 5, 3, false);
+        let ws = Workspace::test_new("test");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(7, 5)).unwrap();
+
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+
+        let cell = &terminal.backend().buffer()[(3, 2)];
+        assert_eq!(cell.symbol(), FOCUS_MARKER_RIGHT);
+        assert_eq!(cell.style().fg, Some(app.palette.accent));
+        assert!(cell.style().add_modifier.contains(Modifier::BOLD));
+        assert_eq!(terminal.backend().buffer()[(0, 2)].symbol(), "│");
+    }
+
+    #[test]
+    fn focus_marker_uses_focused_edge_when_panes_have_gaps() {
+        let mut app = AppState::test_new();
+        app.mode = Mode::Terminal;
+        app.pane_focus_markers = true;
+        app.pane_gaps = true;
+        app.view.terminal_area = Rect::new(0, 0, 7, 5);
+        app.view.pane_infos = two_pane_split(7, 5, 3, true);
+        let ws = Workspace::test_new("test");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(7, 5)).unwrap();
+
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 2)].symbol(), FOCUS_MARKER_RIGHT);
+        assert_ne!(buffer[(3, 2)].symbol(), FOCUS_MARKER_LEFT);
+    }
+
+    #[test]
+    fn focus_markers_show_two_internal_edges_without_marking_outer_edges() {
+        let mut app = AppState::test_new();
+        app.mode = Mode::Terminal;
+        app.pane_focus_markers = true;
+        app.view.terminal_area = Rect::new(0, 0, 6, 6);
+        app.view.pane_infos = vec![
+            PaneInfo {
+                id: PaneId::from_raw(1),
+                rect: Rect::new(0, 0, 3, 3),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::TOP | Borders::LEFT,
+                is_focused: true,
+            },
+            PaneInfo {
+                id: PaneId::from_raw(2),
+                rect: Rect::new(3, 0, 3, 3),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::TOP | Borders::LEFT | Borders::RIGHT,
+                is_focused: false,
+            },
+            PaneInfo {
+                id: PaneId::from_raw(3),
+                rect: Rect::new(0, 3, 3, 3),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::TOP | Borders::LEFT | Borders::BOTTOM,
+                is_focused: false,
+            },
+            PaneInfo {
+                id: PaneId::from_raw(4),
+                rect: Rect::new(3, 3, 3, 3),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::ALL,
+                is_focused: false,
+            },
+        ];
+        let ws = Workspace::test_new("test");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(6, 6)).unwrap();
+
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(3, 1)].symbol(), FOCUS_MARKER_RIGHT);
+        assert_eq!(buffer[(1, 3)].symbol(), FOCUS_MARKER_BOTTOM);
+        assert_ne!(buffer[(1, 0)].symbol(), FOCUS_MARKER_TOP);
+        assert_ne!(buffer[(0, 1)].symbol(), FOCUS_MARKER_LEFT);
+
+        app.view.pane_infos[0].is_focused = false;
+        app.view.pane_infos[3].is_focused = true;
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(3, 4)].symbol(), FOCUS_MARKER_LEFT);
+        assert_eq!(buffer[(4, 3)].symbol(), FOCUS_MARKER_TOP);
+    }
+
+    #[test]
+    fn focus_markers_skip_single_and_tiny_panes() {
+        let mut app = AppState::test_new();
+        app.mode = Mode::Terminal;
+        app.pane_focus_markers = true;
+        app.view.terminal_area = Rect::new(0, 0, 4, 2);
+        app.view.pane_infos = vec![PaneInfo {
+            id: PaneId::from_raw(1),
+            rect: Rect::new(0, 0, 4, 2),
+            inner_rect: Rect::default(),
+            scrollbar_rect: None,
+            borders: Borders::ALL,
+            is_focused: true,
+        }];
+        let ws = Workspace::test_new("test");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(4, 2)).unwrap();
+
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+        for cell in terminal.backend().buffer().content() {
+            assert!(![
+                FOCUS_MARKER_LEFT,
+                FOCUS_MARKER_RIGHT,
+                FOCUS_MARKER_TOP,
+                FOCUS_MARKER_BOTTOM,
+            ]
+            .contains(&cell.symbol()));
+        }
+
+        app.view.pane_infos = two_pane_split(4, 2, 2, true);
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+        for cell in terminal.backend().buffer().content() {
+            assert!(![
+                FOCUS_MARKER_LEFT,
+                FOCUS_MARKER_RIGHT,
+                FOCUS_MARKER_TOP,
+                FOCUS_MARKER_BOTTOM,
+            ]
+            .contains(&cell.symbol()));
+        }
+    }
+
+    #[test]
+    fn top_focus_marker_yields_to_border_title() {
+        let mut app = AppState::test_new();
+        app.mode = Mode::Terminal;
+        app.pane_focus_markers = true;
+        app.view.terminal_area = Rect::new(0, 0, 8, 6);
+        let ws = Workspace::test_new("test");
+        let focused_id = ws.tabs[0].root_pane;
+        app.view.pane_infos = vec![
+            PaneInfo {
+                id: PaneId::from_raw(999),
+                rect: Rect::new(0, 0, 8, 3),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::TOP | Borders::LEFT | Borders::RIGHT,
+                is_focused: false,
+            },
+            PaneInfo {
+                id: focused_id,
+                rect: Rect::new(0, 3, 8, 3),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::ALL,
+                is_focused: true,
+            },
+        ];
+        let terminal_id = ws.tabs[0].panes[&focused_id].attached_terminal_id.clone();
+        let mut terminal_state = TerminalState::new(terminal_id.clone(), "/tmp".into());
+        terminal_state.set_manual_label("agent".into());
+        app.terminals.insert(terminal_id, terminal_state);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(8, 6)).unwrap();
+
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, frame))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        assert!((0..8).any(|x| buffer[(x, 3)].symbol() == "a"));
+        assert!((0..8).all(|x| buffer[(x, 3)].symbol() != FOCUS_MARKER_TOP));
     }
 
     #[tokio::test]

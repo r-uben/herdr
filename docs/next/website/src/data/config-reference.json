@@ -59,6 +59,18 @@
           "description": "Set the desktop sidebar background without changing other panel surfaces. Accepts hex, named colors, rgb(r,g,b), or reset aliases."
         },
         {
+          "key": "theme.custom.pane_border",
+          "type": "color",
+          "default": "unset",
+          "description": "Set inactive split-pane borders without changing the shared overlay0 token. Defaults to overlay0 and accepts hex, named colors, rgb(r,g,b), or reset aliases."
+        },
+        {
+          "key": "theme.custom.pane_border_focused",
+          "type": "color",
+          "default": "unset",
+          "description": "Set focused split-pane borders without changing the shared accent token. Defaults to accent and accepts hex, named colors, rgb(r,g,b), or reset aliases."
+        },
+        {
           "key": "theme.custom.surface0",
           "type": "color",
           "default": "unset",
@@ -705,6 +717,12 @@
           "type": "boolean",
           "default": "false",
           "description": "Show agent labels in split pane borders when no manual pane label is set."
+        },
+        {
+          "key": "ui.pane_focus_markers",
+          "type": "boolean",
+          "default": "false",
+          "description": "Draw inward arrows on the focused pane's internal border edges."
         },
         {
           "key": "ui.hide_tab_bar_when_single_tab",
