@@ -7,7 +7,7 @@ use crossterm::terminal;
 
 use super::{
     background_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL, MIN_RENDER_INTERVAL,
-    RESIZE_POLL_INTERVAL, SELECTION_AUTOSCROLL_INTERVAL,
+    RESIZE_POLL_INTERVAL, SELECTION_AUTOSCROLL_INTERVAL, SPINNER_TICK_INTERVAL,
 };
 fn retain_custom_command_after_wait(
     pid: u32,
@@ -359,6 +359,16 @@ impl App {
             changed = true;
         }
 
+        if self
+            .spinner_tick_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            // Only a tick that actually advanced a frame forces a render; a
+            // disarming tick must stay invisible to the render path.
+            changed |= self.tick_spinner(now);
+        }
+        self.sync_spinner_deadline(now);
+
         changed |= self.clear_due_selection_highlight(now);
 
         self.start_git_status_refresh_if_due(now);
@@ -446,6 +456,38 @@ impl App {
             self.emit_workspace_token_updated(ws_idx);
         }
         self.sync_agent_metadata_deadline();
+    }
+
+    /// Advance the status spinner one frame, or disarm if it no longer has a
+    /// reason to run. Returns whether a frame actually changed, so callers can
+    /// avoid forcing a render on a disarming tick.
+    ///
+    /// Mirrors `tick_selection_autoscroll`: every exit path clears the deadline,
+    /// and rescheduling happens here and nowhere else.
+    pub(crate) fn tick_spinner(&mut self, now: Instant) -> bool {
+        if !self.state.spinner_should_animate() {
+            // Self-heal: gate closed but deadline leaked.
+            self.spinner_tick_deadline = None;
+            return false;
+        }
+
+        self.state.spinner_frame = self.state.spinner_frame.wrapping_add(1);
+        self.spinner_tick_deadline = Some(now + SPINNER_TICK_INTERVAL);
+        true
+    }
+
+    /// Arm the spinner deadline when the gate opens and clear it when it closes.
+    ///
+    /// Arms only when currently unset so repeated calls cannot push the next
+    /// frame further out, following the selection-autoscroll sync idiom.
+    pub(crate) fn sync_spinner_deadline(&mut self, now: Instant) {
+        if self.state.spinner_should_animate() {
+            if self.spinner_tick_deadline.is_none() {
+                self.spinner_tick_deadline = Some(now + SPINNER_TICK_INTERVAL);
+            }
+        } else {
+            self.spinner_tick_deadline = None;
+        }
     }
 
     pub(crate) fn tick_selection_autoscroll(&mut self, now: Instant) {
@@ -609,6 +651,7 @@ impl App {
             self.pending_agent_resume_deadline,
             self.session_save_deadline,
             self.selection_autoscroll_deadline,
+            self.spinner_tick_deadline,
             self.selection_highlight_clear_deadline,
             render_deadline,
         ]

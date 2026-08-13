@@ -9,6 +9,7 @@
 - `theme.custom.sidebar_bg` can now give the desktop sidebar its own background without changing built-in theme defaults.
 - Split-pane chrome can now use dedicated `theme.custom.pane_border` and `theme.custom.pane_border_focused` colors, with optional inward focus arrows via `ui.pane_focus_markers`.
 - Settings and `ui.status_indicators = "symbols"` can now use distinct static shapes for blocked, working, done, idle, and unknown agent states. (#2260)
+- Settings and `ui.status_indicators = "animated"` can now spin a braille indicator while an agent is working, advancing only while a working agent is visible in the sidebar.
 - The plugin marketplace now discovers valid manifests at repository roots and subdirectories, groups multiple plugins under each repository, and publishes their versions and exact default-branch commits.
 
 ### Changed

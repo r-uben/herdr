@@ -1463,6 +1463,9 @@ pub struct AppState {
     pub sidebar_section_split: f32,
     pub agent_panel_sort: AgentPanelSort,
     pub status_indicators: crate::config::StatusIndicatorStyle,
+    /// Current spinner frame for `StatusIndicatorStyle::Animated`. Advanced only
+    /// by the app loop's spinner tick and read (never mutated) during render.
+    pub spinner_frame: usize,
     /// Transient session-wide projection override for the built-in Agents view.
     pub agent_view_override: Option<crate::api::schema::AgentViewSetParams>,
     pub sidebar_agents: crate::config::AgentsSidebarConfig,
@@ -1577,6 +1580,37 @@ impl AppState {
 
     pub fn agent_border_labels_enabled(&self) -> bool {
         self.show_agent_labels_on_pane_borders
+    }
+
+    /// Whether any pane's attached terminal is currently in `Working`.
+    ///
+    /// Deliberately narrow and allocation-free: this runs on the spinner tick,
+    /// so it reads one scalar per pane and short-circuits on the first hit
+    /// rather than building agent panel entries.
+    pub fn has_working_agent(&self) -> bool {
+        self.workspaces.iter().any(|ws| {
+            ws.tabs
+                .iter()
+                .flat_map(|tab| tab.panes.values())
+                .any(|pane| {
+                    self.terminals
+                        .get(&pane.attached_terminal_id)
+                        .is_some_and(|terminal| {
+                            terminal.state == crate::detect::AgentState::Working
+                        })
+                })
+        })
+    }
+
+    /// Whether the status spinner has any reason to advance: the animated style
+    /// is selected, the sidebar occupies real columns, and something is working.
+    ///
+    /// `view.sidebar_rect` is zero-width when the sidebar is collapsed to
+    /// `Hidden` and on mobile layouts, so this single check covers both.
+    pub fn spinner_should_animate(&self) -> bool {
+        self.status_indicators.is_animated()
+            && self.view.sidebar_rect.width > 0
+            && self.has_working_agent()
     }
 
     pub(crate) fn pane_exposes_host_cursor(
@@ -1833,6 +1867,7 @@ impl AppState {
             sidebar_section_split: 0.5,
             agent_panel_sort: AgentPanelSort::Spaces,
             status_indicators: crate::config::StatusIndicatorStyle::Dots,
+            spinner_frame: 0,
             agent_view_override: None,
             sidebar_agents: crate::config::AgentsSidebarConfig::default(),
             sidebar_spaces: crate::config::SpacesSidebarConfig::default(),

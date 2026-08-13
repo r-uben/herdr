@@ -4517,6 +4517,21 @@ impl HeadlessServer {
 
         changed |= self.app.clear_due_selection_highlight(now);
 
+        // A detached server still performs a full virtual render per dirty
+        // signal, so the spinner must not tick with nobody attached.
+        if self.has_app_client() {
+            if self
+                .app
+                .spinner_tick_deadline
+                .is_some_and(|deadline| now >= deadline)
+            {
+                changed |= self.app.tick_spinner(now);
+            }
+            self.app.sync_spinner_deadline(now);
+        } else {
+            self.app.spinner_tick_deadline = None;
+        }
+
         if self.has_app_client() {
             self.app.start_git_status_refresh_if_due(now);
         }

@@ -287,7 +287,14 @@ Agent status uses compact colored dots by default. To distinguish blocked, worki
 status_indicators = "symbols"
 ```
 
-The symbols are static, so this option does not enable spinner animation.
+These symbols are static. To also see at a glance that a working agent is still making progress, choose **animated** instead:
+
+```toml
+[ui]
+status_indicators = "animated"
+```
+
+`animated` uses the same marks as `symbols` for settled states and spins a braille indicator while an agent is working. The spinner only advances while an agent is actually working and the sidebar is on screen; it costs nothing on the other styles, which remain completely static.
 
 ### Sidebar row layouts
 

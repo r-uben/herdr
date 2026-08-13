@@ -193,10 +193,17 @@ pub(super) fn render_config_diagnostic(frame: &mut Frame, area: Rect, message: &
     }
 }
 
+/// Braille spinner frames for [`StatusIndicatorStyle::Animated`].
+///
+/// Every frame is a single display column (braille occupies U+2800..U+28FF, all
+/// width 1), which the collapsed sidebar and the mobile blocked badge rely on.
+pub(super) const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
 pub(super) fn state_icon_symbol(
     state: AgentState,
     seen: bool,
     indicator_style: StatusIndicatorStyle,
+    spinner_frame: usize,
 ) -> &'static str {
     match (indicator_style, state, seen) {
         (StatusIndicatorStyle::Dots, AgentState::Blocked, _) => "●",
@@ -209,6 +216,15 @@ pub(super) fn state_icon_symbol(
         (StatusIndicatorStyle::Symbols, AgentState::Idle, false) => "✓",
         (StatusIndicatorStyle::Symbols, AgentState::Idle, true) => "○",
         (StatusIndicatorStyle::Symbols, AgentState::Unknown, _) => "·",
+        // Animated shares the `Symbols` vocabulary for every settled state and
+        // only spends motion on the one state where motion carries meaning.
+        (StatusIndicatorStyle::Animated, AgentState::Blocked, _) => "×",
+        (StatusIndicatorStyle::Animated, AgentState::Working, _) => {
+            SPINNER_FRAMES[spinner_frame % SPINNER_FRAMES.len()]
+        }
+        (StatusIndicatorStyle::Animated, AgentState::Idle, false) => "✓",
+        (StatusIndicatorStyle::Animated, AgentState::Idle, true) => "○",
+        (StatusIndicatorStyle::Animated, AgentState::Unknown, _) => "·",
     }
 }
 
@@ -216,10 +232,11 @@ pub(super) fn state_icon(
     state: AgentState,
     seen: bool,
     indicator_style: StatusIndicatorStyle,
+    spinner_frame: usize,
     p: &Palette,
 ) -> (&'static str, Style) {
     (
-        state_icon_symbol(state, seen, indicator_style),
+        state_icon_symbol(state, seen, indicator_style, spinner_frame),
         Style::default().fg(state_label_color(state, seen, p)),
     )
 }
@@ -271,6 +288,12 @@ mod tests {
         for (indicator_style, expected_symbols) in [
             (StatusIndicatorStyle::Dots, ["●", "●", "●", "○", "·"]),
             (StatusIndicatorStyle::Symbols, ["×", "◐", "✓", "○", "·"]),
+            // Animated shares every settled-state glyph with Symbols; only the
+            // working mark differs, and at frame 0 it is the first spinner cell.
+            (
+                StatusIndicatorStyle::Animated,
+                ["×", SPINNER_FRAMES[0], "✓", "○", "·"],
+            ),
         ] {
             for ((state, seen, color), expected_symbol) in [
                 (AgentState::Blocked, true, palette.red),
@@ -282,10 +305,65 @@ mod tests {
             .into_iter()
             .zip(expected_symbols)
             {
-                let (actual_symbol, style) = state_icon(state, seen, indicator_style, &palette);
+                let (actual_symbol, style) = state_icon(state, seen, indicator_style, 0, &palette);
                 assert_eq!(actual_symbol, expected_symbol);
                 assert_eq!(display_width_u16(actual_symbol), 1);
                 assert_eq!(style.fg, Some(color));
+            }
+        }
+    }
+
+    #[test]
+    fn spinner_frames_are_single_column_and_cycle() {
+        // The collapsed sidebar and the mobile blocked badge write the icon into
+        // exactly one cell, so every frame must occupy exactly one column.
+        for frame in SPINNER_FRAMES {
+            assert_eq!(
+                display_width_u16(frame),
+                1,
+                "frame {frame:?} is not 1 column"
+            );
+        }
+
+        // Frame index wraps rather than panicking, including past usize churn.
+        let palette = Palette::catppuccin();
+        for offset in 0..(SPINNER_FRAMES.len() * 3) {
+            let (symbol, _) = state_icon(
+                AgentState::Working,
+                true,
+                StatusIndicatorStyle::Animated,
+                offset,
+                &palette,
+            );
+            assert_eq!(symbol, SPINNER_FRAMES[offset % SPINNER_FRAMES.len()]);
+        }
+
+        let (wrapped, _) = state_icon(
+            AgentState::Working,
+            true,
+            StatusIndicatorStyle::Animated,
+            usize::MAX,
+            &palette,
+        );
+        assert_eq!(wrapped, SPINNER_FRAMES[usize::MAX % SPINNER_FRAMES.len()]);
+    }
+
+    #[test]
+    fn only_the_working_state_animates() {
+        // Motion is reserved for the one state where it carries meaning; a
+        // settled state must render identically on every frame.
+        let palette = Palette::catppuccin();
+        for (state, seen) in [
+            (AgentState::Blocked, true),
+            (AgentState::Idle, false),
+            (AgentState::Idle, true),
+            (AgentState::Unknown, true),
+        ] {
+            let first = state_icon(state, seen, StatusIndicatorStyle::Animated, 0, &palette).0;
+            for frame in 1..SPINNER_FRAMES.len() {
+                let next =
+                    state_icon(state, seen, StatusIndicatorStyle::Animated, frame, &palette).0;
+                assert_eq!(next, first, "{state:?}/{seen} moved on frame {frame}");
             }
         }
     }

@@ -119,6 +119,7 @@ pub enum StatusIndicatorStyle {
     #[default]
     Dots,
     Symbols,
+    Animated,
 }
 
 impl StatusIndicatorStyle {
@@ -126,7 +127,13 @@ impl StatusIndicatorStyle {
         match self {
             Self::Dots => "dots",
             Self::Symbols => "symbols",
+            Self::Animated => "animated",
         }
+    }
+
+    /// Whether this style needs a periodic repaint to advance a spinner frame.
+    pub fn is_animated(self) -> bool {
+        matches!(self, Self::Animated)
     }
 }
 

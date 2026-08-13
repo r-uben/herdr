@@ -111,10 +111,14 @@ pub(super) fn render_settings_overlay(app: &AppState, frame: &mut Frame, area: R
                 frame,
                 content_area,
                 "agent status indicators",
-                "choose color dots or distinct symbols for each state",
+                "choose how each agent state is marked",
                 &[
                     ("color dots  ● ● ● ○ ·", StatusIndicatorStyle::Dots),
                     ("distinct symbols  × ◐ ✓ ○ ·", StatusIndicatorStyle::Symbols),
+                    (
+                        "animated  × ⠋ ✓ ○ ·  (spins while working)",
+                        StatusIndicatorStyle::Animated,
+                    ),
                 ],
                 app.status_indicators,
                 app.settings.list.selected,

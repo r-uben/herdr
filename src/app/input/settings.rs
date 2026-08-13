@@ -62,14 +62,21 @@ fn status_indicator_index(style: StatusIndicatorStyle) -> usize {
     match style {
         StatusIndicatorStyle::Dots => 0,
         StatusIndicatorStyle::Symbols => 1,
+        StatusIndicatorStyle::Animated => 2,
     }
 }
 
+/// Number of choices offered in the Indicators section, kept beside the index
+/// mapping so list navigation and hit-testing cannot drift from the variants.
+const STATUS_INDICATOR_CHOICES: usize = 3;
+
 fn status_indicator_for_index(idx: usize) -> StatusIndicatorStyle {
-    if idx == 0 {
-        StatusIndicatorStyle::Dots
-    } else {
-        StatusIndicatorStyle::Symbols
+    // An exhaustive match rather than an if/else chain: adding a variant should
+    // surface here rather than silently folding into the last branch.
+    match idx {
+        0 => StatusIndicatorStyle::Dots,
+        2 => StatusIndicatorStyle::Animated,
+        _ => StatusIndicatorStyle::Symbols,
     }
 }
 
@@ -176,8 +183,9 @@ pub(super) fn update_settings_state(state: &mut AppState, key: KeyEvent) -> Opti
             },
         },
         SettingsSection::Indicators => match key.code {
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j') => {
-                state.settings.list.selected = 1 - state.settings.list.selected.min(1);
+            KeyCode::Up | KeyCode::Char('k') => state.settings.list.move_prev(),
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.settings.list.move_next(STATUS_INDICATOR_CHOICES)
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 let style = status_indicator_for_index(state.settings.list.selected);
@@ -378,7 +386,15 @@ impl AppState {
                 let idx = scroll + (row - area.y) as usize;
                 (idx < THEME_NAMES.len()).then_some(idx)
             }
-            SettingsSection::Indicators | SettingsSection::Sound => {
+            SettingsSection::Indicators => {
+                let list_y = area.y + 3;
+                if row >= list_y && row < list_y + STATUS_INDICATOR_CHOICES as u16 {
+                    Some((row - list_y) as usize)
+                } else {
+                    None
+                }
+            }
+            SettingsSection::Sound => {
                 let list_y = area.y + 3;
                 if row >= list_y && row < list_y + 2 {
                     Some((row - list_y) as usize)
@@ -547,6 +563,51 @@ mod tests {
         );
         assert_eq!(state.status_indicators, StatusIndicatorStyle::Dots);
         assert_eq!(state.mode, Mode::Settings);
+    }
+
+    #[test]
+    fn settings_indicator_choice_reaches_every_style() {
+        // Guards the index mapping: it was previously an if/else that folded
+        // every index above 0 into `Symbols`, so a third choice would have been
+        // unreachable without any compiler error.
+        for (idx, expected) in [
+            (0, StatusIndicatorStyle::Dots),
+            (1, StatusIndicatorStyle::Symbols),
+            (2, StatusIndicatorStyle::Animated),
+        ] {
+            let mut state = state_with_workspaces(&["test"]);
+            open_settings_at(&mut state, SettingsSection::Indicators);
+            state.settings.list.selected = idx;
+
+            let action = update_settings_state(
+                &mut state,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+            );
+
+            assert_eq!(
+                action,
+                Some(SettingsAction::SaveStatusIndicators(expected)),
+                "index {idx} did not map to {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_indicator_navigation_visits_all_three_choices() {
+        let mut state = state_with_workspaces(&["test"]);
+        open_settings_at(&mut state, SettingsSection::Indicators);
+        state.settings.list.selected = 0;
+
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::empty());
+        update_settings_state(&mut state, down);
+        assert_eq!(state.settings.list.selected, 1);
+        update_settings_state(&mut state, down);
+        assert_eq!(state.settings.list.selected, 2);
+
+        // Direction must be honoured; the old toggle ignored up-vs-down.
+        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::empty());
+        update_settings_state(&mut state, up);
+        assert_eq!(state.settings.list.selected, 1);
     }
 
     #[test]

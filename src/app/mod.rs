@@ -36,6 +36,10 @@ use std::time::{Duration, Instant};
 const MIN_RENDER_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const SELECTION_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(30);
 const RESIZE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Cadence for advancing the animated status spinner. Only armed while
+/// `AppState::spinner_should_animate()` holds, so the default `dots` style
+/// never schedules it and pays nothing.
+pub(crate) const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(120);
 const GIT_REMOTE_STATUS_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 const GIT_REPO_DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -135,6 +139,8 @@ pub struct App {
     pub(crate) agent_metadata_deadline: Option<Instant>,
     pub(crate) pending_agent_resume_deadline: Option<Instant>,
     pub(crate) selection_autoscroll_deadline: Option<Instant>,
+    /// Armed only while the animated status style has something to animate.
+    pub(crate) spinner_tick_deadline: Option<Instant>,
     pub(crate) selection_highlight_clear_deadline: Option<Instant>,
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
@@ -622,6 +628,7 @@ impl App {
             sidebar_section_split,
             agent_panel_sort,
             status_indicators: config.ui.status_indicators,
+            spinner_frame: 0,
             agent_view_override: None,
             sidebar_agents: config.ui.sidebar.agents.clone(),
             sidebar_spaces: config.ui.sidebar.spaces.clone(),
@@ -764,6 +771,7 @@ impl App {
             session_save_thread: None,
             detached_custom_command_children: Vec::new(),
             selection_autoscroll_deadline: None,
+            spinner_tick_deadline: None,
             selection_highlight_clear_deadline: None,
             persist_pane_history: config.experimental.pane_history,
             last_render_at: None,
@@ -4999,6 +5007,122 @@ mod tests {
         releaser.join().unwrap();
         done_rx.try_recv().unwrap();
         assert!(app.session_save_thread.is_none());
+    }
+
+    /// Build an app with one workspace whose single pane has a working agent,
+    /// and a sidebar wide enough to be on screen — the state in which the
+    /// animated indicator style is supposed to run.
+    fn app_with_working_agent() -> App {
+        let mut app = test_app();
+        app.state.workspaces = vec![Workspace::test_new("test")];
+        // Without this the pane's terminal is never registered, so the working
+        // state below would land nowhere and the gate would silently stay shut.
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        let pane = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane]
+            .attached_terminal_id
+            .clone();
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("pane terminal should be registered")
+            .state = crate::detect::AgentState::Working;
+        app.state.view.sidebar_rect = ratatui::layout::Rect::new(0, 0, 26, 20);
+        app.state.status_indicators = crate::config::StatusIndicatorStyle::Animated;
+        assert!(
+            app.state.spinner_should_animate(),
+            "helper must produce an open spinner gate"
+        );
+        app
+    }
+
+    #[test]
+    fn next_loop_deadline_includes_spinner_deadline() {
+        // Plain app: a populated workspace carries its own agent/session
+        // deadlines, which would race the assertion. This only needs to prove
+        // the spinner deadline participates in the min.
+        let mut app = test_app();
+        let now = Instant::now();
+        app.next_resize_poll = now + Duration::from_millis(300);
+        app.session_save_deadline = Some(now + Duration::from_millis(200));
+        app.spinner_tick_deadline = Some(now + Duration::from_millis(5));
+
+        assert_eq!(
+            app.next_loop_deadline(now, false),
+            app.spinner_tick_deadline
+        );
+    }
+
+    #[test]
+    fn default_indicator_style_never_arms_the_spinner() {
+        // The whole cost argument rests on this: with the default style, a
+        // working agent must not introduce any new wake-up.
+        let mut app = app_with_working_agent();
+        app.state.status_indicators = crate::config::StatusIndicatorStyle::Dots;
+        let now = Instant::now();
+        app.next_resize_poll = now + Duration::from_millis(300);
+
+        let baseline = app.next_loop_deadline(now, false);
+        app.sync_spinner_deadline(now);
+
+        assert_eq!(app.spinner_tick_deadline, None);
+        assert_eq!(app.next_loop_deadline(now, false), baseline);
+    }
+
+    #[test]
+    fn spinner_arms_and_advances_only_while_gate_is_open() {
+        let mut app = app_with_working_agent();
+        let now = Instant::now();
+
+        app.sync_spinner_deadline(now);
+        let armed = app.spinner_tick_deadline;
+        assert_eq!(armed, Some(now + SPINNER_TICK_INTERVAL));
+
+        // Re-syncing must not push the pending frame further out.
+        app.sync_spinner_deadline(now + Duration::from_millis(50));
+        assert_eq!(app.spinner_tick_deadline, armed);
+
+        let later = now + SPINNER_TICK_INTERVAL;
+        assert!(app.tick_spinner(later), "tick should report a frame change");
+        assert_eq!(app.state.spinner_frame, 1);
+        assert_eq!(
+            app.spinner_tick_deadline,
+            Some(later + SPINNER_TICK_INTERVAL)
+        );
+    }
+
+    #[test]
+    fn spinner_disarms_when_no_agent_is_working() {
+        let mut app = app_with_working_agent();
+        let now = Instant::now();
+        app.sync_spinner_deadline(now);
+        assert!(app.spinner_tick_deadline.is_some());
+
+        for terminal in app.state.terminals.values_mut() {
+            terminal.state = crate::detect::AgentState::Idle;
+        }
+
+        // Self-heal: the gate closed while a deadline was still pending, so the
+        // tick must clear it and must not force a render.
+        assert!(!app.tick_spinner(now + SPINNER_TICK_INTERVAL));
+        assert_eq!(app.spinner_tick_deadline, None);
+        assert_eq!(app.state.spinner_frame, 0);
+    }
+
+    #[test]
+    fn spinner_disarms_when_sidebar_is_off_screen() {
+        let mut app = app_with_working_agent();
+        let now = Instant::now();
+        app.sync_spinner_deadline(now);
+        assert!(app.spinner_tick_deadline.is_some());
+
+        // Collapsed-to-hidden and mobile layouts both zero the sidebar rect.
+        app.state.view.sidebar_rect = ratatui::layout::Rect::default();
+
+        assert!(!app.state.spinner_should_animate());
+        app.sync_spinner_deadline(now);
+        assert_eq!(app.spinner_tick_deadline, None);
     }
 
     #[test]
