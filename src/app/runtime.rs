@@ -476,17 +476,35 @@ impl App {
         true
     }
 
-    /// Arm the spinner deadline when the gate opens and clear it when it closes.
+    /// Arm the spinner deadline when the gate opens.
     ///
-    /// Arms only when currently unset so repeated calls cannot push the next
-    /// frame further out, following the selection-autoscroll sync idiom.
+    /// Called from the scheduled-task pass, which runs on every event-loop
+    /// iteration, so this must not do pane-scaled work at event frequency:
+    ///
+    /// - a cheap style check rejects the default `dots` config outright;
+    /// - an already-armed deadline needs no scan, because `tick_spinner`
+    ///   re-checks the gate and disarms within one interval;
+    /// - otherwise the gate is re-evaluated at most once per tick interval,
+    ///   which bounds `has_working_agent()` to the spinner cadence rather than
+    ///   the (much higher) rate of PTY and client events.
     pub(crate) fn sync_spinner_deadline(&mut self, now: Instant) {
-        if self.state.spinner_should_animate() {
-            if self.spinner_tick_deadline.is_none() {
-                self.spinner_tick_deadline = Some(now + SPINNER_TICK_INTERVAL);
-            }
-        } else {
+        if !self.state.status_indicators.is_animated() {
             self.spinner_tick_deadline = None;
+            return;
+        }
+        if self.spinner_tick_deadline.is_some() {
+            return;
+        }
+        if self
+            .spinner_gate_next_check
+            .is_some_and(|deadline| now < deadline)
+        {
+            return;
+        }
+        self.spinner_gate_next_check = Some(now + SPINNER_TICK_INTERVAL);
+
+        if self.state.spinner_should_animate() {
+            self.spinner_tick_deadline = Some(now + SPINNER_TICK_INTERVAL);
         }
     }
 

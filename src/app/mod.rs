@@ -141,6 +141,9 @@ pub struct App {
     pub(crate) selection_autoscroll_deadline: Option<Instant>,
     /// Armed only while the animated status style has something to animate.
     pub(crate) spinner_tick_deadline: Option<Instant>,
+    /// Throttles how often the spinner gate is re-evaluated while disarmed, so
+    /// the pane scan behind it cannot run at event-loop frequency.
+    pub(crate) spinner_gate_next_check: Option<Instant>,
     pub(crate) selection_highlight_clear_deadline: Option<Instant>,
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
@@ -773,6 +776,7 @@ impl App {
             detached_custom_command_children: Vec::new(),
             selection_autoscroll_deadline: None,
             spinner_tick_deadline: None,
+            spinner_gate_next_check: None,
             selection_highlight_clear_deadline: None,
             persist_pane_history: config.experimental.pane_history,
             last_render_at: None,
@@ -5072,6 +5076,45 @@ mod tests {
     }
 
     #[test]
+    fn spinner_gate_scan_is_throttled_between_ticks() {
+        // The scheduled-task pass runs on every event-loop iteration, so the
+        // pane scan behind the gate must not run at event frequency.
+        let mut app = app_with_working_agent();
+        let now = Instant::now();
+
+        // First call evaluates the gate and arms.
+        app.sync_spinner_deadline(now);
+        assert_eq!(app.spinner_tick_deadline, Some(now + SPINNER_TICK_INTERVAL));
+        let checked_at = app.spinner_gate_next_check;
+        assert!(checked_at.is_some());
+
+        // While armed, further passes must not re-evaluate the gate at all.
+        app.state.workspaces.clear();
+        app.sync_spinner_deadline(now + Duration::from_millis(1));
+        assert_eq!(app.spinner_gate_next_check, checked_at);
+
+        // Once disarmed, re-evaluation is still throttled to the tick interval.
+        app.spinner_tick_deadline = None;
+        app.sync_spinner_deadline(now + Duration::from_millis(1));
+        assert_eq!(app.spinner_tick_deadline, None);
+        assert_eq!(app.spinner_gate_next_check, checked_at);
+    }
+
+    #[test]
+    fn default_indicator_style_short_circuits_before_any_pane_scan() {
+        // Non-animated styles must not pay for the gate at all, and must not
+        // leave throttle bookkeeping behind.
+        let mut app = app_with_working_agent();
+        app.state.status_indicators = crate::config::StatusIndicatorStyle::Dots;
+        let now = Instant::now();
+
+        app.sync_spinner_deadline(now);
+
+        assert_eq!(app.spinner_tick_deadline, None);
+        assert_eq!(app.spinner_gate_next_check, None);
+    }
+
+    #[test]
     fn spinner_arms_and_advances_only_while_gate_is_open() {
         let mut app = app_with_working_agent();
         let now = Instant::now();
@@ -5120,10 +5163,21 @@ mod tests {
 
         // Collapsed-to-hidden and mobile layouts both zero the sidebar rect.
         app.state.view.sidebar_rect = ratatui::layout::Rect::default();
-
         assert!(!app.state.spinner_should_animate());
+
+        // Disarming is the tick's job, not the sync's: sync deliberately skips
+        // the gate while a deadline is armed so the pane scan cannot run at
+        // event-loop frequency. The stale deadline therefore survives at most
+        // one interval...
         app.sync_spinner_deadline(now);
+        assert!(app.spinner_tick_deadline.is_some());
+
+        // ...and the next tick clears it without advancing a frame or
+        // reporting a change that would force a render.
+        let fired = app.tick_spinner(now + SPINNER_TICK_INTERVAL);
+        assert!(!fired);
         assert_eq!(app.spinner_tick_deadline, None);
+        assert_eq!(app.state.spinner_frame, 0);
     }
 
     #[test]

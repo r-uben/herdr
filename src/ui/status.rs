@@ -244,6 +244,28 @@ pub(super) fn state_icon(
     )
 }
 
+/// Icon for surfaces that have no spinner clock driving them.
+///
+/// Mobile layouts report a zero-width sidebar rect, which is exactly the
+/// condition that disarms the spinner tick, so rendering a frame index there
+/// would freeze on whichever frame happened to be current. Show the still
+/// `Symbols` working mark instead of a spinner that cannot spin.
+pub(super) fn state_icon_still(
+    state: AgentState,
+    seen: bool,
+    indicator_style: StatusIndicatorStyle,
+    p: &Palette,
+) -> (&'static str, Style) {
+    let effective = match (indicator_style, state) {
+        (StatusIndicatorStyle::Animated, AgentState::Working) => StatusIndicatorStyle::Symbols,
+        _ => indicator_style,
+    };
+    (
+        state_icon_symbol(state, seen, effective, 0),
+        Style::default().fg(state_label_color(state, seen, p)),
+    )
+}
+
 pub(super) fn state_label(state: AgentState, seen: bool) -> &'static str {
     match (state, seen) {
         (AgentState::Blocked, _) => "blocked",
@@ -368,6 +390,44 @@ mod tests {
                     state_icon(state, seen, StatusIndicatorStyle::Animated, frame, &palette).0;
                 assert_eq!(next, first, "{state:?}/{seen} moved on frame {frame}");
             }
+        }
+    }
+
+    #[test]
+    fn surfaces_without_a_spinner_clock_show_a_still_working_mark() {
+        // Mobile layouts zero the sidebar rect, which disarms the tick. Showing
+        // a frame index there would freeze on whichever frame was current, so
+        // those surfaces must fall back to a still mark instead.
+        let palette = Palette::catppuccin();
+
+        let (still, _) = state_icon_still(
+            AgentState::Working,
+            true,
+            StatusIndicatorStyle::Animated,
+            &palette,
+        );
+        assert_eq!(still, "◐");
+        assert!(!SPINNER_FRAMES.contains(&still));
+
+        // Settled states keep the animated vocabulary; only motion is dropped.
+        for (state, seen, expected) in [
+            (AgentState::Blocked, true, "◉"),
+            (AgentState::Idle, false, "✓"),
+            (AgentState::Idle, true, "✓"),
+            (AgentState::Unknown, true, "·"),
+        ] {
+            assert_eq!(
+                state_icon_still(state, seen, StatusIndicatorStyle::Animated, &palette).0,
+                expected
+            );
+        }
+
+        // Non-animated styles are untouched.
+        for style in [StatusIndicatorStyle::Dots, StatusIndicatorStyle::Symbols] {
+            assert_eq!(
+                state_icon_still(AgentState::Working, true, style, &palette).0,
+                state_icon_symbol(AgentState::Working, true, style, 0)
+            );
         }
     }
 
