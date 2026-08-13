@@ -116,7 +116,7 @@ pub(super) fn render_settings_overlay(app: &AppState, frame: &mut Frame, area: R
                     ("color dots  ● ● ● ○ ·", StatusIndicatorStyle::Dots),
                     ("distinct symbols  × ◐ ✓ ○ ·", StatusIndicatorStyle::Symbols),
                     (
-                        "animated  × ⠋ ✓ ○ ·  (spins while working)",
+                        "animated  ◉ ⠋ ✓ ✓ ·  (spins while working)",
                         StatusIndicatorStyle::Animated,
                     ),
                 ],

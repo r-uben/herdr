@@ -341,7 +341,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
 # distinct static glyphs for blocked, working, done, idle, and unknown states;
-# "animated" matches "symbols" but spins a braille mark while an agent is working.
+# "animated" spins a braille mark while an agent is working, and marks blocked
+# with a filled dot and finished with a tick.
 # status_indicators = "dots"
 
 # Expanded agent rows. Built-ins are state_icon, state_text, workspace, tab, pane, agent,

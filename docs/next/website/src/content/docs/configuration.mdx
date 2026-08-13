@@ -294,7 +294,9 @@ These symbols are static. To also see at a glance that a working agent is still 
 status_indicators = "animated"
 ```
 
-`animated` uses the same marks as `symbols` for settled states and spins a braille indicator while an agent is working. The spinner only advances while an agent is actually working and the sidebar is on screen; it costs nothing on the other styles, which remain completely static.
+`animated` spins a braille indicator while an agent is working, marks blocked panes with a filled dot, and marks finished panes with a tick. The spinner only advances while an agent is actually working and the sidebar is on screen; it costs nothing on the other styles, which remain completely static.
+
+Unlike `symbols`, `animated` keeps the tick for finished panes whether or not you have looked at them, so finished and idle are separated by color rather than shape.
 
 ### Sidebar row layouts
 

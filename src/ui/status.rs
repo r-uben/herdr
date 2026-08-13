@@ -216,14 +216,17 @@ pub(super) fn state_icon_symbol(
         (StatusIndicatorStyle::Symbols, AgentState::Idle, false) => "✓",
         (StatusIndicatorStyle::Symbols, AgentState::Idle, true) => "○",
         (StatusIndicatorStyle::Symbols, AgentState::Unknown, _) => "·",
-        // Animated shares the `Symbols` vocabulary for every settled state and
-        // only spends motion on the one state where motion carries meaning.
-        (StatusIndicatorStyle::Animated, AgentState::Blocked, _) => "×",
+        // Animated spends motion on the one state where motion carries meaning
+        // and keeps every settled state still. It diverges from `Symbols` in two
+        // ways on purpose: blocked is a filled mark rather than a cross, so it
+        // reads as "stop" at a glance, and finished stays a tick whether or not
+        // it has been seen, leaving teal-vs-green as the only unread cue.
+        (StatusIndicatorStyle::Animated, AgentState::Blocked, _) => "◉",
         (StatusIndicatorStyle::Animated, AgentState::Working, _) => {
             SPINNER_FRAMES[spinner_frame % SPINNER_FRAMES.len()]
         }
         (StatusIndicatorStyle::Animated, AgentState::Idle, false) => "✓",
-        (StatusIndicatorStyle::Animated, AgentState::Idle, true) => "○",
+        (StatusIndicatorStyle::Animated, AgentState::Idle, true) => "✓",
         (StatusIndicatorStyle::Animated, AgentState::Unknown, _) => "·",
     }
 }
@@ -288,11 +291,11 @@ mod tests {
         for (indicator_style, expected_symbols) in [
             (StatusIndicatorStyle::Dots, ["●", "●", "●", "○", "·"]),
             (StatusIndicatorStyle::Symbols, ["×", "◐", "✓", "○", "·"]),
-            // Animated shares every settled-state glyph with Symbols; only the
-            // working mark differs, and at frame 0 it is the first spinner cell.
+            // Animated: filled blocked mark, spinner at frame 0, and a tick for
+            // finished whether or not it has been seen.
             (
                 StatusIndicatorStyle::Animated,
-                ["×", SPINNER_FRAMES[0], "✓", "○", "·"],
+                ["◉", SPINNER_FRAMES[0], "✓", "✓", "·"],
             ),
         ] {
             for ((state, seen, color), expected_symbol) in [
