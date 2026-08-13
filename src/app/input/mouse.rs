@@ -103,6 +103,15 @@ impl AppState {
         terminal_runtimes: &mut TerminalRuntimeRegistry,
         mouse: MouseEvent,
     ) -> Option<MouseAction> {
+        // Track the bare pointer position for hover affordances on draggable
+        // edges. A drag owns the pointer, so clear it there rather than
+        // highlighting an edge the pointer has already left behind.
+        match mouse.kind {
+            MouseEventKind::Moved => self.hover_cell = Some((mouse.column, mouse.row)),
+            MouseEventKind::Drag(_) | MouseEventKind::Down(_) => self.hover_cell = None,
+            _ => {}
+        }
+
         if self.mode == Mode::Onboarding {
             self.handle_onboarding_mouse(mouse);
             return None;
@@ -1387,6 +1396,15 @@ impl AppState {
             && row < area.y + area.height
             && col >= area.x
             && col < area.x + area.width
+    }
+
+    /// The split border under the bare pointer, if any.
+    ///
+    /// Reuses the same hit-test that starts a drag, so the hover affordance and
+    /// the drag target can never disagree about where an edge is.
+    pub fn hovered_split_border(&self) -> Option<&SplitBorder> {
+        let (col, row) = self.hover_cell?;
+        self.find_border_at(col, row)
     }
 
     pub(super) fn find_border_at(&self, col: u16, row: u16) -> Option<&SplitBorder> {
@@ -2775,6 +2793,27 @@ mod tests {
             search_focused: false,
             error: None,
         }
+    }
+
+    #[test]
+    fn dragging_clears_hover_so_an_edge_does_not_stay_lit() {
+        // A drag owns the pointer. Leaving hover set would keep the edge
+        // highlighted after the pointer had already moved away from it.
+        let mut app = app_for_mouse_test();
+        app.state.view.sidebar_rect = Rect::new(0, 0, 26, 20);
+        let sep_x = 25;
+
+        app.handle_mouse(mouse(MouseEventKind::Moved, sep_x, 1));
+        assert_eq!(app.state.hover_cell, Some((sep_x, 1)));
+        assert!(app.state.hovering_sidebar_divider());
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+            sep_x,
+            2,
+        ));
+        assert_eq!(app.state.hover_cell, None);
+        assert!(!app.state.hovering_sidebar_divider());
     }
 
     #[test]

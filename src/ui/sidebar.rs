@@ -760,7 +760,7 @@ pub(super) fn render_sidebar_collapsed(app: &AppState, frame: &mut Frame, area: 
     frame
         .buffer_mut()
         .set_style(area, Style::default().bg(p.sidebar_bg));
-    let sep_style = if is_navigating {
+    let sep_style = if is_navigating || app.hovering_sidebar_divider() {
         Style::default().fg(p.accent)
     } else {
         Style::default().fg(p.surface_dim)
@@ -991,7 +991,7 @@ pub(super) fn render_sidebar(
         .buffer_mut()
         .set_style(area, Style::default().bg(p.sidebar_bg));
     let is_navigating = matches!(app.mode, Mode::Navigate);
-    let sep_style = if is_navigating {
+    let sep_style = if is_navigating || app.hovering_sidebar_divider() {
         Style::default().fg(p.accent)
     } else {
         Style::default().fg(p.surface_dim)
@@ -2052,6 +2052,41 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
             agent_entry_height_in_body(&app, &entry, agent_panel_body_rect(panel, false).height),
             agent_panel_body_rect(panel, false).height
         );
+    }
+
+    #[test]
+    fn hovering_sidebar_divider_accents_the_separator_column() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("one")];
+        app.ensure_test_terminals();
+        app.active = Some(0);
+        // test_new() defaults to Navigate, which accents the separator on its
+        // own; pin Terminal mode so hover is the only variable under test.
+        app.mode = Mode::Terminal;
+        let area = Rect::new(0, 0, 26, 20);
+        app.view.sidebar_rect = area;
+        let sep_x = area.x + area.width - 1;
+        // Well clear of the collapse toggle, which also sits on the separator
+        // column and is deliberately excluded from the drag handle.
+        let sep_y = area.y + area.height - 2;
+
+        let render = |app: &crate::app::state::AppState| {
+            let mut terminal = Terminal::new(TestBackend::new(26, 20)).unwrap();
+            terminal
+                .draw(|frame| render_sidebar(app, &TerminalRuntimeRegistry::new(), frame, area))
+                .unwrap();
+            terminal.backend().buffer()[(sep_x, sep_y)].style().fg
+        };
+
+        // Pointer elsewhere: the separator stays dim.
+        app.hover_cell = Some((0, 0));
+        assert!(!app.hovering_sidebar_divider());
+        assert_eq!(render(&app), Some(app.palette.surface_dim));
+
+        // Pointer on the divider: it accents to advertise the drag.
+        app.hover_cell = Some((sep_x, sep_y));
+        assert!(app.hovering_sidebar_divider());
+        assert_eq!(render(&app), Some(app.palette.accent));
     }
 
     #[test]

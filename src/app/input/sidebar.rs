@@ -251,6 +251,15 @@ impl AppState {
             && row < sidebar.y + sidebar.height
     }
 
+    /// Whether the pointer is currently hovering the sidebar's drag handle.
+    ///
+    /// Pure lookup over already-computed geometry so the render path can ask
+    /// without doing any work of its own.
+    pub fn hovering_sidebar_divider(&self) -> bool {
+        self.hover_cell
+            .is_some_and(|(col, row)| self.on_sidebar_divider(col, row))
+    }
+
     pub(super) fn on_sidebar_toggle(&self, col: u16, row: u16) -> bool {
         let rect = if self.sidebar_collapsed {
             crate::ui::collapsed_sidebar_toggle_rect(self.view.sidebar_rect)

@@ -508,6 +508,9 @@ fn render_pane_borders(
     let focused_border_color = app.palette.pane_border_focused_color();
     let buf = frame.buffer_mut();
     let area = buf.area;
+    // Resolve the hovered edge once; the loop below only does integer
+    // comparisons against it, so hover costs nothing per rendered cell.
+    let hovered = hovered_border_span(app);
     for ((x, y), line) in cells {
         if x < area.x
             || x >= area.x.saturating_add(area.width)
@@ -526,6 +529,10 @@ fn render_pane_borders(
         let cell = &mut buf[(x, y)];
         cell.set_symbol(symbol);
         let color = if focused {
+            focused_border_color
+        } else if hovered.is_some_and(|span| span.contains(x, y)) {
+            // Reuse the focused seam color rather than the global accent so a
+            // hovered edge still honours theme.custom.pane_border_focused.
             focused_border_color
         } else {
             border_color
@@ -611,6 +618,41 @@ fn set_marker_cell(buf: &mut Buffer, area: Rect, x: u16, y: u16, symbol: &str, s
     let cell = &mut buf[(x, y)];
     cell.set_symbol(symbol);
     cell.set_style(style);
+}
+
+/// The cell span occupied by the hovered split border, if the pointer is on one.
+#[derive(Clone, Copy)]
+struct HoveredBorderSpan {
+    direction: ratatui::layout::Direction,
+    pos: u16,
+    area: Rect,
+    gaps: bool,
+}
+
+impl HoveredBorderSpan {
+    fn contains(&self, x: u16, y: u16) -> bool {
+        // With gaps the border is drawn one cell before `pos`, matching the
+        // widened hit-test used to start a drag.
+        let on_line = |v: u16| v == self.pos || (self.gaps && Some(v) == self.pos.checked_sub(1));
+        match self.direction {
+            ratatui::layout::Direction::Horizontal => {
+                on_line(x) && y >= self.area.y && y < self.area.y.saturating_add(self.area.height)
+            }
+            ratatui::layout::Direction::Vertical => {
+                on_line(y) && x >= self.area.x && x < self.area.x.saturating_add(self.area.width)
+            }
+        }
+    }
+}
+
+fn hovered_border_span(app: &AppState) -> Option<HoveredBorderSpan> {
+    let border = app.hovered_split_border()?;
+    Some(HoveredBorderSpan {
+        direction: border.direction,
+        pos: border.pos,
+        area: border.area,
+        gaps: app.pane_gaps,
+    })
 }
 
 fn add_split_border_cells(
