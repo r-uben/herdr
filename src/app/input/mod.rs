@@ -335,6 +335,23 @@ impl App {
         source_id: super::InputSourceId,
         mouse: MouseEvent,
     ) {
+        // Plain mouse motion is treated as render-neutral in Terminal mode
+        // (pane apps repaint themselves through PTY output), but the draggable
+        // edge affordance does mutate the frame from a bare move. Request a
+        // repaint only when the hovered edge actually changes, so entering and
+        // leaving an edge repaints while sliding along one does not.
+        let hover_before = self.state.hover_affordance();
+        self.handle_mouse_from_input_source_inner(source_id, mouse);
+        if self.state.hover_affordance() != hover_before {
+            self.render_dirty.request_generic();
+        }
+    }
+
+    fn handle_mouse_from_input_source_inner(
+        &mut self,
+        source_id: super::InputSourceId,
+        mouse: MouseEvent,
+    ) {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pending_url_click_sources.remove(&source_id);

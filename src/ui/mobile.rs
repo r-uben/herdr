@@ -11,7 +11,7 @@ use super::sidebar::{
     next_entry_is_indented_workspace, workspace_list_entries_expanded, AgentPanelEntry,
     WorkspaceListEntry,
 };
-use super::status::{state_icon_still, state_icon_symbol};
+use super::status::{state_icon_still, state_icon_still_symbol};
 use super::text::{display_width_u16, truncate_end};
 use crate::app::state::{Palette, ToastKind, ToastNotification};
 use crate::app::AppState;
@@ -1087,17 +1087,17 @@ fn agent_summary_text(
     count: usize,
     label: &str,
 ) -> String {
-    let symbol =
-        match indicator_style {
-            StatusIndicatorStyle::Dots => dot_style_symbol,
-            // The header roll-up is an aggregate count, not a per-agent liveness
-            // signal, so `Animated` borrows the static `Symbols` glyph here. Mobile
-            // layouts also have a zero-width sidebar rect, which is precisely the
-            // case the spinner tick disarms, so there is no clock to drive motion.
-            StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Animated => Some(
-                state_icon_symbol(state, seen, StatusIndicatorStyle::Symbols, 0),
-            ),
-        };
+    let symbol = match indicator_style {
+        StatusIndicatorStyle::Dots => dot_style_symbol,
+        // The roll-up is an aggregate count, not a per-agent liveness signal, and
+        // mobile has no spinner clock, so motion is dropped here. The *vocabulary*
+        // must still match the configured style: since `Animated` diverged from
+        // `Symbols` (filled blocked mark, tick for finished), hardcoding `Symbols`
+        // would make the header contradict the rows beside it.
+        StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Animated => {
+            Some(state_icon_still_symbol(state, seen, indicator_style))
+        }
+    };
     match symbol {
         Some(symbol) => format!("{symbol} {count} {label}"),
         None => format!("{count} {label}"),

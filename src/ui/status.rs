@@ -256,14 +256,27 @@ pub(super) fn state_icon_still(
     indicator_style: StatusIndicatorStyle,
     p: &Palette,
 ) -> (&'static str, Style) {
+    (
+        state_icon_still_symbol(state, seen, indicator_style),
+        Style::default().fg(state_label_color(state, seen, p)),
+    )
+}
+
+/// Glyph half of [`state_icon_still`], for callers that build their own styling.
+///
+/// Drops motion without changing vocabulary: a still surface must keep the
+/// configured style's marks for settled states, or it will contradict animated
+/// rows rendered next to it.
+pub(super) fn state_icon_still_symbol(
+    state: AgentState,
+    seen: bool,
+    indicator_style: StatusIndicatorStyle,
+) -> &'static str {
     let effective = match (indicator_style, state) {
         (StatusIndicatorStyle::Animated, AgentState::Working) => StatusIndicatorStyle::Symbols,
         _ => indicator_style,
     };
-    (
-        state_icon_symbol(state, seen, effective, 0),
-        Style::default().fg(state_label_color(state, seen, p)),
-    )
+    state_icon_symbol(state, seen, effective, 0)
 }
 
 pub(super) fn state_label(state: AgentState, seen: bool) -> &'static str {

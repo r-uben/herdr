@@ -25,6 +25,16 @@ use super::{
     ScrollbarClickTarget, TAB_DRAG_THRESHOLD, WORKSPACE_DRAG_THRESHOLD,
 };
 
+/// A draggable edge under the pointer.
+///
+/// Identity only: two pointer positions on the same edge compare equal, so
+/// sliding along a border does not count as a visible change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverAffordance {
+    SidebarDivider,
+    SplitBorder { pos: u16, vertical: bool },
+}
+
 pub(super) enum MouseAction {
     NewWorkspace,
     Settings(SettingsAction),
@@ -1396,6 +1406,22 @@ impl AppState {
             && row < area.y + area.height
             && col >= area.x
             && col < area.x + area.width
+    }
+
+    /// Identity of the draggable edge under the pointer, if any.
+    ///
+    /// Compared before and after input to decide whether a plain mouse move
+    /// changed anything visible. Carries edge identity rather than the pointer
+    /// cell so that sliding along the same border does not repaint.
+    pub fn hover_affordance(&self) -> Option<HoverAffordance> {
+        if self.hovering_sidebar_divider() {
+            return Some(HoverAffordance::SidebarDivider);
+        }
+        let border = self.hovered_split_border()?;
+        Some(HoverAffordance::SplitBorder {
+            pos: border.pos,
+            vertical: matches!(border.direction, Direction::Vertical),
+        })
     }
 
     /// The split border under the bare pointer, if any.
@@ -2793,6 +2819,50 @@ mod tests {
             search_focused: false,
             error: None,
         }
+    }
+
+    #[test]
+    fn entering_and_leaving_a_draggable_edge_requests_a_render() {
+        // Terminal-mode motion is otherwise render-neutral (pane apps repaint
+        // themselves via PTY output), so without an explicit request the hover
+        // highlight would only appear on some unrelated later redraw.
+        let mut app = app_for_mouse_test();
+        app.state.mode = Mode::Terminal;
+        app.state.view.sidebar_rect = Rect::new(0, 0, 26, 20);
+        let sep_x = 25;
+        let sep_y = 18;
+
+        // Motion that touches no edge must stay render-neutral.
+        let _ = app.render_dirty.take();
+        app.handle_mouse(mouse(MouseEventKind::Moved, 5, 5));
+        assert!(
+            !app.render_dirty.is_pending(),
+            "plain pane motion must not force a render"
+        );
+
+        // Entering the divider changes what is drawn, so it must request one.
+        app.handle_mouse(mouse(MouseEventKind::Moved, sep_x, sep_y));
+        assert!(app.state.hovering_sidebar_divider());
+        assert!(
+            app.render_dirty.is_pending(),
+            "entering an edge must request a render"
+        );
+
+        // Sliding along the same edge changes nothing visible.
+        let _ = app.render_dirty.take();
+        app.handle_mouse(mouse(MouseEventKind::Moved, sep_x, sep_y - 1));
+        assert!(
+            !app.render_dirty.is_pending(),
+            "moving along the same edge must not repaint"
+        );
+
+        // Leaving it must repaint, or the edge would stay lit.
+        app.handle_mouse(mouse(MouseEventKind::Moved, 5, 5));
+        assert!(!app.state.hovering_sidebar_divider());
+        assert!(
+            app.render_dirty.is_pending(),
+            "leaving an edge must request a render"
+        );
     }
 
     #[test]
