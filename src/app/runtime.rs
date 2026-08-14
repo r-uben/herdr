@@ -7,7 +7,9 @@ use crossterm::terminal;
 
 use super::{
     background_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL, MIN_RENDER_INTERVAL,
-    RESIZE_POLL_INTERVAL, SELECTION_AUTOSCROLL_INTERVAL, SPINNER_TICK_INTERVAL,
+    PANE_ORBIT_FRAMES, PANE_ORBIT_TICK_INTERVAL, RESIZE_POLL_INTERVAL,
+    SELECTION_AUTOSCROLL_INTERVAL, SPINNER_TICK_INTERVAL, TAB_ORBIT_FRAMES,
+    TAB_ORBIT_TICK_INTERVAL,
 };
 fn retain_custom_command_after_wait(
     pid: u32,
@@ -369,6 +371,22 @@ impl App {
         }
         self.sync_spinner_deadline(now);
 
+        if self
+            .tab_orbit_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            changed |= self.tick_tab_orbit(now);
+        }
+        self.sync_tab_orbit_deadline(now);
+
+        if self
+            .pane_orbit_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            changed |= self.tick_pane_orbit(now);
+        }
+        self.sync_pane_orbit_deadline(now);
+
         changed |= self.clear_due_selection_highlight(now);
 
         self.start_git_status_refresh_if_due(now);
@@ -505,6 +523,93 @@ impl App {
 
         if self.state.spinner_should_animate() {
             self.spinner_tick_deadline = Some(now + SPINNER_TICK_INTERVAL);
+        }
+    }
+
+    /// Advance the switch slide one frame, or end it.
+    ///
+    /// Returns whether anything moved, so a disarming tick that changed nothing
+    /// cannot force a render. Ending the slide clears the underline, which is
+    /// itself a visible change and does force one.
+    pub(crate) fn tick_tab_orbit(&mut self, now: Instant) -> bool {
+        let Some(switch) = self.state.tab_orbit else {
+            // Self-heal: no slide in flight but the deadline leaked.
+            self.tab_orbit_deadline = None;
+            return false;
+        };
+
+        // The row can disappear mid-slide (single-tab hide, mobile layout).
+        if !self.state.tab_orbit_should_animate() {
+            self.state.tab_orbit = None;
+            self.tab_orbit_deadline = None;
+            return true;
+        }
+
+        let next = switch.frame.saturating_add(1);
+        if next >= TAB_ORBIT_FRAMES {
+            self.state.tab_orbit = None;
+            self.tab_orbit_deadline = None;
+            return true;
+        }
+
+        self.state.tab_orbit = Some(crate::app::state::TabOrbit {
+            frame: next,
+            ..switch
+        });
+        self.tab_orbit_deadline = Some(now + TAB_ORBIT_TICK_INTERVAL);
+        true
+    }
+
+    /// Advance the pane-focus lap one frame, or end it.
+    pub(crate) fn tick_pane_orbit(&mut self, now: Instant) -> bool {
+        let Some(frame) = self.state.pane_focus_orbit else {
+            // Self-heal: no lap in flight but the deadline leaked.
+            self.pane_orbit_deadline = None;
+            return false;
+        };
+
+        // The pane can lose its borders mid-lap (a sibling closing, a layout
+        // change), leaving the mark nothing to travel along.
+        if !self.state.pane_focus_orbit_should_animate() {
+            self.state.pane_focus_orbit = None;
+            self.pane_orbit_deadline = None;
+            return true;
+        }
+
+        let next = frame.saturating_add(1);
+        if next >= PANE_ORBIT_FRAMES {
+            self.state.pane_focus_orbit = None;
+            self.pane_orbit_deadline = None;
+            return true;
+        }
+
+        self.state.pane_focus_orbit = Some(next);
+        self.pane_orbit_deadline = Some(now + PANE_ORBIT_TICK_INTERVAL);
+        true
+    }
+
+    /// Arm the lap deadline when one starts and clear it when none is in flight.
+    pub(crate) fn sync_pane_orbit_deadline(&mut self, now: Instant) {
+        if self.state.pane_focus_orbit.is_some() {
+            if self.pane_orbit_deadline.is_none() {
+                self.pane_orbit_deadline = Some(now + PANE_ORBIT_TICK_INTERVAL);
+            }
+        } else {
+            self.pane_orbit_deadline = None;
+        }
+    }
+
+    /// Arm the slide deadline when one starts and clear it when none is in flight.
+    ///
+    /// Arms only when currently unset, so repeated calls cannot push the next
+    /// frame further out.
+    pub(crate) fn sync_tab_orbit_deadline(&mut self, now: Instant) {
+        if self.state.tab_orbit.is_some() {
+            if self.tab_orbit_deadline.is_none() {
+                self.tab_orbit_deadline = Some(now + TAB_ORBIT_TICK_INTERVAL);
+            }
+        } else {
+            self.tab_orbit_deadline = None;
         }
     }
 
@@ -670,6 +775,8 @@ impl App {
             self.session_save_deadline,
             self.selection_autoscroll_deadline,
             self.spinner_tick_deadline,
+            self.tab_orbit_deadline,
+            self.pane_orbit_deadline,
             self.selection_highlight_clear_deadline,
             render_deadline,
         ]

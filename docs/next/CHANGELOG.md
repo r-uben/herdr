@@ -13,6 +13,7 @@
 - The plugin marketplace now discovers valid manifests at repository roots and subdirectories, groups multiple plugins under each repository, and publishes their versions and exact default-branch commits.
 
 ### Changed
+- The active desktop tab is now marked with corner brackets and quiet text instead of a filled accent block, and inactive tabs no longer draw a background fill. Every tab reserves the same bracket columns, so changing focus does not reflow the row. Switching tabs carries an accent mark and underline from the outgoing tab's name to the incoming one, and focusing a split pane runs a mark once around its border.
 - Bumped the client/server protocol version to 20 for pane terminal bell forwarding.
 - Experimental pane graphics now support bounded named layers, acknowledged full-RGBA primary-layer direct file frames on audited local terminals, owned BGRA fallback, exact pixel mouse input, and placement-only resize replay.
 

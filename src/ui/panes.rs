@@ -13,7 +13,7 @@ use super::text::display_width;
 use super::text::truncate_end;
 use super::widgets::panel_contrast_fg;
 use crate::app::state::Palette;
-use crate::app::{AppState, Mode};
+use crate::app::{AppState, Mode, PANE_ORBIT_CORNER_FRAMES, PANE_ORBIT_EDGE_FRAMES};
 use crate::layout::PaneInfo;
 use crate::popup_size::resolve_popup_geometry;
 use crate::terminal::{TerminalRuntime, TerminalRuntimeRegistry};
@@ -542,6 +542,133 @@ fn render_pane_borders(
 
     render_pane_border_titles(app, ws, pane_infos, frame);
     render_pane_focus_markers(app, ws, pane_infos, frame);
+    render_pane_focus_orbit(app, pane_infos, frame);
+}
+
+/// Cells on a pane border's perimeter, walking clockwise from the top-left.
+pub(crate) fn pane_ring_len(rect: Rect) -> u16 {
+    if rect.width < 2 || rect.height < 2 {
+        return 0;
+    }
+    (rect.width - 1)
+        .saturating_mul(2)
+        .saturating_add((rect.height - 1).saturating_mul(2))
+}
+
+/// Resolve a clockwise ring position to a border cell and the stroke that
+/// survives there.
+///
+/// A corner keeps both of its strokes; running an edge leaves only the stroke
+/// that lies along it. Unlike the tab row, a pane already draws this perimeter,
+/// so the mark costs no extra rows or columns at all.
+pub(crate) fn pane_ring_mark(rect: Rect, position: u16) -> Option<(u16, u16, &'static str)> {
+    let ring = pane_ring_len(rect);
+    if ring == 0 {
+        return None;
+    }
+    let (w, h) = (rect.width, rect.height);
+    let right = rect.x + w - 1;
+    let bottom = rect.y + h - 1;
+    let (top_run, side_run) = (w - 1, h - 1);
+    let p = position % ring;
+
+    let mark = if p < top_run {
+        // Top edge, travelling right.
+        let symbol = if p == 0 { "┌" } else { "─" };
+        (rect.x + p, rect.y, symbol)
+    } else if p < top_run + side_run {
+        // Right edge, travelling down.
+        let step = p - top_run;
+        let symbol = if step == 0 { "┐" } else { "│" };
+        (right, rect.y + step, symbol)
+    } else if p < top_run * 2 + side_run {
+        // Bottom edge, travelling left.
+        let step = p - (top_run + side_run);
+        let symbol = if step == 0 { "┘" } else { "─" };
+        (right - step, bottom, symbol)
+    } else {
+        // Left edge, travelling up.
+        let step = p - (top_run * 2 + side_run);
+        let symbol = if step == 0 { "└" } else { "│" };
+        (rect.x, bottom - step, symbol)
+    };
+    Some(mark)
+}
+
+/// Ring positions of the four corners, and the cells each edge spans.
+fn pane_ring_legs(rect: Rect) -> Option<([u16; 4], [u16; 4])> {
+    if pane_ring_len(rect) == 0 {
+        return None;
+    }
+    let (top, side) = (rect.width - 1, rect.height - 1);
+    Some(([0, top, top + side, top * 2 + side], [top, side, top, side]))
+}
+
+/// Ring positions to draw on `frame`, as an inclusive range.
+///
+/// The lap is scheduled leg by leg rather than at uniform speed, because a wide
+/// pane's perimeter is far longer than the frame budget: at constant speed the
+/// mark jumps many cells per frame and lands on a corner only by accident, so
+/// the corner-to-line-to-corner change never actually renders. Giving each
+/// corner its own frames guarantees you see `┌` flatten to `─`, reform as `┐`,
+/// and drop to `│`.
+pub(crate) fn pane_orbit_frame_range(rect: Rect, frame: u16) -> Option<(u16, u16)> {
+    let (starts, lens) = pane_ring_legs(rect)?;
+    let block_frames = PANE_ORBIT_CORNER_FRAMES + PANE_ORBIT_EDGE_FRAMES;
+    let leg = usize::from(frame / block_frames);
+    if leg >= starts.len() {
+        return None;
+    }
+    let within = frame % block_frames;
+    let start = starts[leg];
+
+    // The corner sits still long enough to be read.
+    if within < PANE_ORBIT_CORNER_FRAMES {
+        return Some((start, start));
+    }
+
+    // Then the flattened stroke sweeps the cells between this corner and the next.
+    let span = lens[leg].saturating_sub(1);
+    if span == 0 {
+        return Some((start, start));
+    }
+    let step = within - PANE_ORBIT_CORNER_FRAMES;
+    let at = |s: u16| -> u16 {
+        ((u32::from(s) * u32::from(span)) / u32::from(PANE_ORBIT_EDGE_FRAMES)) as u16
+    };
+    let from = start + 1 + at(step);
+    let to = (start + 1 + at(step + 1)).min(start + span);
+    Some((from, to.max(from)))
+}
+
+/// Run a mark once around the newly focused pane's border.
+fn render_pane_focus_orbit(app: &AppState, pane_infos: &[PaneInfo], frame: &mut Frame) {
+    let Some(orbit) = app.pane_focus_orbit else {
+        return;
+    };
+    let Some(info) = pane_infos
+        .iter()
+        .find(|info| info.is_focused && !info.borders.is_empty())
+    else {
+        return;
+    };
+    let rect = info.rect;
+    let Some((from, to)) = pane_orbit_frame_range(rect, orbit) else {
+        return;
+    };
+
+    let area = frame.area();
+    let buf = frame.buffer_mut();
+    let style = Style::default()
+        .fg(app.palette.accent)
+        .add_modifier(Modifier::BOLD);
+
+    for position in from..=to {
+        let Some((x, y, symbol)) = pane_ring_mark(rect, position) else {
+            continue;
+        };
+        set_marker_cell(buf, area, x, y, symbol, style);
+    }
 }
 
 const FOCUS_MARKER_LEFT: &str = "▶";
@@ -1143,6 +1270,114 @@ mod tests {
     use crate::terminal::TerminalRuntime;
     use crate::terminal::TerminalState;
     use crate::workspace::Workspace;
+
+    #[test]
+    fn pane_ring_walks_the_border_clockwise() {
+        let rect = Rect::new(4, 2, 6, 4);
+        let ring = pane_ring_len(rect);
+        // Each edge contributes its length minus the corner the next edge owns.
+        assert_eq!(ring, (6 - 1) * 2 + (4 - 1) * 2);
+
+        // Corners keep both strokes; edges keep only the one along them.
+        assert_eq!(pane_ring_mark(rect, 0), Some((4, 2, "┌")));
+        assert_eq!(pane_ring_mark(rect, 1), Some((5, 2, "─")));
+        assert_eq!(pane_ring_mark(rect, 5), Some((9, 2, "┐")));
+        assert_eq!(pane_ring_mark(rect, 6), Some((9, 3, "│")));
+        assert_eq!(pane_ring_mark(rect, 8), Some((9, 5, "┘")));
+        assert_eq!(pane_ring_mark(rect, 9), Some((8, 5, "─")));
+        assert_eq!(pane_ring_mark(rect, 13), Some((4, 5, "└")));
+        assert_eq!(pane_ring_mark(rect, 14), Some((4, 4, "│")));
+
+        // A full lap returns to the corner it left.
+        assert_eq!(pane_ring_mark(rect, ring), pane_ring_mark(rect, 0));
+    }
+
+    #[test]
+    fn pane_ring_visits_every_border_cell_exactly_once() {
+        let rect = Rect::new(0, 0, 5, 3);
+        let ring = pane_ring_len(rect);
+        let mut seen = std::collections::HashSet::new();
+        for p in 0..ring {
+            let (x, y, _) = pane_ring_mark(rect, p).expect("position on the ring");
+            assert!(seen.insert((x, y)), "cell ({x}, {y}) visited twice");
+            let on_border = x == rect.x
+                || x == rect.x + rect.width - 1
+                || y == rect.y
+                || y == rect.y + rect.height - 1;
+            assert!(on_border, "cell ({x}, {y}) is not on the border");
+        }
+        assert_eq!(seen.len(), usize::from(ring));
+    }
+
+    #[test]
+    fn pane_ring_needs_a_border_to_travel() {
+        // A pane too small to have a perimeter has nothing to animate.
+        assert_eq!(pane_ring_len(Rect::new(0, 0, 1, 4)), 0);
+        assert_eq!(pane_ring_len(Rect::new(0, 0, 4, 1)), 0);
+        assert_eq!(pane_ring_mark(Rect::new(0, 0, 1, 4), 0), None);
+    }
+
+    #[test]
+    fn every_corner_glyph_is_shown_on_its_own_during_a_lap() {
+        // The point of the animation is watching a corner flatten into a line
+        // and reform at the next corner. At uniform speed on a wide pane the
+        // mark skips whole corners, so each one gets frames of its own.
+        let rect = Rect::new(0, 0, 40, 12);
+        let mut corners = Vec::new();
+        for f in 0..crate::app::PANE_ORBIT_FRAMES {
+            let (from, to) = pane_orbit_frame_range(rect, f).expect("frame in the lap");
+            if from != to {
+                continue;
+            }
+            let (_, _, symbol) = pane_ring_mark(rect, from).expect("position on the ring");
+            if matches!(symbol, "┌" | "┐" | "┘" | "└") {
+                corners.push(symbol);
+            }
+        }
+        corners.dedup();
+        assert_eq!(corners, vec!["┌", "┐", "┘", "└"], "lap: {corners:?}");
+    }
+
+    #[test]
+    fn edge_frames_show_only_the_surviving_stroke() {
+        let rect = Rect::new(0, 0, 40, 12);
+        for f in 0..crate::app::PANE_ORBIT_FRAMES {
+            let (from, to) = pane_orbit_frame_range(rect, f).expect("frame in the lap");
+            if from == to {
+                continue;
+            }
+            for position in from..=to {
+                let (_, _, symbol) = pane_ring_mark(rect, position).expect("on the ring");
+                assert!(
+                    matches!(symbol, "─" | "│"),
+                    "frame {f} draws {symbol:?} mid-edge"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_lap_covers_the_whole_perimeter_and_then_stops() {
+        let rect = Rect::new(0, 0, 12, 6);
+        let ring = pane_ring_len(rect);
+        let mut visited = std::collections::HashSet::new();
+        for f in 0..crate::app::PANE_ORBIT_FRAMES {
+            let (from, to) = pane_orbit_frame_range(rect, f).expect("frame in the lap");
+            for position in from..=to {
+                visited.insert(position % ring);
+            }
+        }
+        assert_eq!(
+            visited.len(),
+            usize::from(ring),
+            "lap left part of the border untouched"
+        );
+        // Past the last frame there is nothing to draw, so the border settles.
+        assert_eq!(
+            pane_orbit_frame_range(rect, crate::app::PANE_ORBIT_FRAMES),
+            None
+        );
+    }
 
     fn render_view_pane_borders(app: &AppState, ws: &Workspace, frame: &mut Frame) {
         render_pane_borders(

@@ -4532,6 +4532,33 @@ impl HeadlessServer {
             self.app.spinner_tick_deadline = None;
         }
 
+        // Same reasoning for the tab row's focus slide: with nobody attached
+        // there is no frame to animate into.
+        if self.has_app_client() {
+            if self
+                .app
+                .tab_orbit_deadline
+                .is_some_and(|deadline| now >= deadline)
+            {
+                changed |= self.app.tick_tab_orbit(now);
+            }
+            self.app.sync_tab_orbit_deadline(now);
+
+            if self
+                .app
+                .pane_orbit_deadline
+                .is_some_and(|deadline| now >= deadline)
+            {
+                changed |= self.app.tick_pane_orbit(now);
+            }
+            self.app.sync_pane_orbit_deadline(now);
+        } else {
+            self.app.state.tab_orbit = None;
+            self.app.tab_orbit_deadline = None;
+            self.app.state.pane_focus_orbit = None;
+            self.app.pane_orbit_deadline = None;
+        }
+
         if self.has_app_client() {
             self.app.start_git_status_refresh_if_due(now);
         }

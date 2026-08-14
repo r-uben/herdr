@@ -300,6 +300,7 @@ impl AppState {
         let current = self.current_pane_focus_target();
         if previous != current {
             self.previous_pane_focus = previous;
+            self.begin_pane_focus_orbit();
         }
     }
 
@@ -1150,6 +1151,7 @@ impl AppState {
 
         let previous_focus = self.current_pane_focus_target();
         let workspace_changed = self.active != Some(ws_idx);
+        let previous_tab = self.workspaces.get(ws_idx).map(|ws| ws.active_tab);
         self.active = Some(ws_idx);
         self.selected = ws_idx;
         let workspace_id = self.workspaces[ws_idx].id.clone();
@@ -1166,6 +1168,9 @@ impl AppState {
         }
         self.tab_scroll_follow_active = true;
         self.refresh_tab_bar_view();
+        if previous_tab != Some(tab_idx) || workspace_changed {
+            self.begin_tab_orbit(tab_idx);
+        }
         self.record_pane_focus_after_navigation(previous_focus);
         self.sync_selection_after_focus_navigation();
         true
@@ -1264,6 +1269,7 @@ impl AppState {
             self.mark_session_dirty();
             self.tab_scroll_follow_active = true;
             self.refresh_tab_bar_view();
+            self.begin_tab_orbit(idx);
             self.record_pane_focus_after_navigation(previous_focus);
             self.sync_selection_after_focus_navigation();
         }

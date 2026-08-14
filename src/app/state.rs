@@ -1470,6 +1470,10 @@ pub struct AppState {
     /// Current spinner frame for `StatusIndicatorStyle::Animated`. Advanced only
     /// by the app loop's spinner tick and read (never mutated) during render.
     pub spinner_frame: usize,
+    /// An in-flight tab-switch slide, or `None` when the row is settled.
+    pub tab_orbit: Option<TabOrbit>,
+    /// Frame index of an in-flight lap around the focused pane's border.
+    pub pane_focus_orbit: Option<u16>,
     /// Transient session-wide projection override for the built-in Agents view.
     pub agent_view_override: Option<crate::api::schema::AgentViewSetParams>,
     pub sidebar_agents: crate::config::AgentsSidebarConfig,
@@ -1565,6 +1569,17 @@ pub struct AppState {
     pub(crate) terminal_runtime_shutdowns: Vec<crate::terminal::TerminalId>,
 }
 
+/// An in-flight lap around the selected tab.
+///
+/// The marks run the tab's own perimeter rather than travelling between tabs:
+/// across the top, around the closing mark, back along the underline, and up to
+/// where they started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabOrbit {
+    pub tab: usize,
+    pub frame: u16,
+}
+
 impl AppState {
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
@@ -1615,6 +1630,48 @@ impl AppState {
         self.status_indicators.is_animated()
             && self.view.sidebar_rect.width > 0
             && self.has_working_agent()
+    }
+
+    /// Whether a switch slide has anywhere to run.
+    ///
+    /// `view.tab_bar_rect` is zero-height when the row is hidden for a single
+    /// tab and on mobile layouts, so this one check covers both.
+    pub fn tab_orbit_should_animate(&self) -> bool {
+        self.view.tab_bar_rect.height > 0
+    }
+
+    /// Start the underline sliding from the tab focus left to the one it landed
+    /// on, or clear a slide that has nowhere to run.
+    ///
+    /// Restarting from frame 0 on every switch is deliberate: a slide already
+    /// in flight belongs to a move the user has now superseded.
+    /// Whether a pane-focus lap has a border to run along.
+    ///
+    /// A lone pane with no borders drawn has no perimeter, so there is nothing
+    /// to animate and nothing is scheduled.
+    pub fn pane_focus_orbit_should_animate(&self) -> bool {
+        self.view.pane_infos.iter().any(|info| {
+            info.is_focused
+                && !info.borders.is_empty()
+                && info.rect.width >= 2
+                && info.rect.height >= 2
+        })
+    }
+
+    /// Start a lap around the pane that just took focus.
+    pub(crate) fn begin_pane_focus_orbit(&mut self) {
+        self.pane_focus_orbit = self.pane_focus_orbit_should_animate().then_some(0);
+    }
+
+    /// Start a lap around the tab that just took focus, or clear one that has
+    /// nowhere to run.
+    ///
+    /// Restarting from frame 0 on every selection is deliberate: a lap already
+    /// in flight belongs to a selection the user has now superseded.
+    pub(crate) fn begin_tab_orbit(&mut self, tab: usize) {
+        self.tab_orbit = self
+            .tab_orbit_should_animate()
+            .then_some(TabOrbit { tab, frame: 0 });
     }
 
     pub(crate) fn pane_exposes_host_cursor(
@@ -1873,6 +1930,8 @@ impl AppState {
             agent_panel_sort: AgentPanelSort::Spaces,
             status_indicators: crate::config::StatusIndicatorStyle::Dots,
             spinner_frame: 0,
+            tab_orbit: None,
+            pane_focus_orbit: None,
             agent_view_override: None,
             sidebar_agents: crate::config::AgentsSidebarConfig::default(),
             sidebar_spaces: crate::config::SpacesSidebarConfig::default(),

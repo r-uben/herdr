@@ -1132,41 +1132,58 @@ mod tests {
 
         let auto_rect = app.view.tab_hit_areas[0];
         let custom_rect = app.view.tab_hit_areas[1];
-        let auto_style = buffer[(auto_rect.x + 1, auto_rect.y)].style();
-        let custom_style = buffer[(custom_rect.x + 1, custom_rect.y)].style();
+        // Skip the reserved mark columns to sample the name itself.
+        let auto_style = buffer[(auto_rect.x + 2, auto_rect.y)].style();
+        let custom_style = buffer[(custom_rect.x + 2, custom_rect.y)].style();
 
         assert_eq!(auto_style.fg, Some(app.palette.overlay0));
         assert!(auto_style.add_modifier.contains(Modifier::DIM));
-        assert_eq!(custom_style.fg, Some(app.palette.panel_bg));
+        assert_eq!(custom_style.fg, Some(app.palette.text));
         assert!(custom_style.add_modifier.contains(Modifier::BOLD));
+        // The active tab is marked, not filled.
+        assert_eq!(
+            buffer[(custom_rect.x, custom_rect.y)].style().fg,
+            Some(app.palette.accent)
+        );
     }
 
     #[test]
-    fn tab_bar_uses_surface_dim_when_panel_background_resets() {
-        let mut app = crate::app::state::AppState::test_new();
-        let mut ws = Workspace::test_new("test");
-        let custom_tab = ws.test_add_tab(Some("logs"));
-        ws.switch_tab(custom_tab);
+    fn tab_bar_never_fills_the_active_tab_with_the_accent() {
+        // The row used to paint the active tab as a solid accent block, which
+        // made chrome the loudest thing on screen. Whatever the palette does,
+        // the accent must stay a foreground mark.
+        for panel_bg in [Color::Reset, Color::Rgb(24, 24, 37)] {
+            let mut app = crate::app::state::AppState::test_new();
+            let mut ws = Workspace::test_new("test");
+            let custom_tab = ws.test_add_tab(Some("logs"));
+            ws.switch_tab(custom_tab);
 
-        app.palette.panel_bg = Color::Reset;
-        app.workspaces = vec![ws];
-        app.active = Some(0);
-        app.selected = 0;
-        app.mode = Mode::Terminal;
+            app.palette.panel_bg = panel_bg;
+            app.workspaces = vec![ws];
+            app.active = Some(0);
+            app.selected = 0;
+            app.mode = Mode::Terminal;
 
-        compute_view(&mut app, Rect::new(0, 0, 80, 20));
+            compute_view(&mut app, Rect::new(0, 0, 80, 20));
 
-        let backend = TestBackend::new(80, 20);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|frame| render(&app, frame)).unwrap();
-        let buffer = terminal.backend().buffer();
+            let backend = TestBackend::new(80, 20);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| render(&app, frame)).unwrap();
+            let buffer = terminal.backend().buffer();
 
-        let custom_rect = app.view.tab_hit_areas[1];
-        let custom_style = buffer[(custom_rect.x + 1, custom_rect.y)].style();
-
-        assert_eq!(custom_style.bg, Some(app.palette.accent));
-        assert_eq!(custom_style.fg, Some(app.palette.surface_dim));
-        assert!(custom_style.add_modifier.contains(Modifier::BOLD));
+            let custom_rect = app.view.tab_hit_areas[1];
+            for x in custom_rect.x..custom_rect.x + custom_rect.width {
+                assert_ne!(
+                    buffer[(x, custom_rect.y)].style().bg,
+                    Some(app.palette.accent),
+                    "column {x} fills with the accent (panel_bg {panel_bg:?})"
+                );
+            }
+            assert_eq!(
+                buffer[(custom_rect.x + 2, custom_rect.y)].style().fg,
+                Some(app.palette.text)
+            );
+        }
     }
 
     #[test]

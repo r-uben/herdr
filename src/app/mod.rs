@@ -40,6 +40,31 @@ const RESIZE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// `AppState::spinner_should_animate()` holds, so the default `dots` style
 /// never schedules it and pays nothing.
 pub(crate) const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(120);
+/// Pacing of the lap the marks run around the selected tab.
+///
+/// A tab is one row tall, so its box is degenerate but real: the label row is
+/// the top edge and the underline beneath it is the bottom edge. The four
+/// corners collapse onto the two mark columns, distinguished by whether the
+/// mark is underlined. Scheduled per leg like the pane orbit, so each corner
+/// holds long enough to be read.
+///
+/// Transient by construction: armed only by a tab change and self-disarming at
+/// the end of the lap, so it can never hold the render loop awake.
+pub(crate) const TAB_ORBIT_TICK_INTERVAL: Duration = Duration::from_millis(40);
+pub(crate) const TAB_ORBIT_CORNER_FRAMES: u16 = 2;
+pub(crate) const TAB_ORBIT_EDGE_FRAMES: u16 = 6;
+pub(crate) const TAB_ORBIT_FRAMES: u16 = 4 * TAB_ORBIT_CORNER_FRAMES + 2 * TAB_ORBIT_EDGE_FRAMES;
+/// Pacing of the lap around the focused pane's border.
+///
+/// The lap is scheduled per leg, not at uniform speed: each corner holds for
+/// `PANE_ORBIT_CORNER_FRAMES` so the corner glyph can be read, then the
+/// flattened stroke sweeps to the next corner over `PANE_ORBIT_EDGE_FRAMES`.
+/// Same transient contract as the tab slide: armed by a focus change,
+/// self-disarming at the end of the lap.
+pub(crate) const PANE_ORBIT_CORNER_FRAMES: u16 = 2;
+pub(crate) const PANE_ORBIT_EDGE_FRAMES: u16 = 4;
+pub(crate) const PANE_ORBIT_FRAMES: u16 = 4 * (PANE_ORBIT_CORNER_FRAMES + PANE_ORBIT_EDGE_FRAMES);
+pub(crate) const PANE_ORBIT_TICK_INTERVAL: Duration = Duration::from_millis(40);
 const GIT_REMOTE_STATUS_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 const GIT_REPO_DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -144,6 +169,10 @@ pub struct App {
     /// Throttles how often the spinner gate is re-evaluated while disarmed, so
     /// the pane scan behind it cannot run at event-loop frequency.
     pub(crate) spinner_gate_next_check: Option<Instant>,
+    /// Armed only while a tab-switch slide is in flight.
+    pub(crate) tab_orbit_deadline: Option<Instant>,
+    /// Armed only while a pane-focus lap is in flight.
+    pub(crate) pane_orbit_deadline: Option<Instant>,
     pub(crate) selection_highlight_clear_deadline: Option<Instant>,
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
@@ -633,6 +662,8 @@ impl App {
             agent_panel_sort,
             status_indicators: config.ui.status_indicators,
             spinner_frame: 0,
+            tab_orbit: None,
+            pane_focus_orbit: None,
             agent_view_override: None,
             sidebar_agents: config.ui.sidebar.agents.clone(),
             sidebar_spaces: config.ui.sidebar.spaces.clone(),
@@ -777,6 +808,8 @@ impl App {
             selection_autoscroll_deadline: None,
             spinner_tick_deadline: None,
             spinner_gate_next_check: None,
+            tab_orbit_deadline: None,
+            pane_orbit_deadline: None,
             selection_highlight_clear_deadline: None,
             persist_pane_history: config.experimental.pane_history,
             last_render_at: None,
@@ -5073,6 +5106,155 @@ mod tests {
 
         assert_eq!(app.spinner_tick_deadline, None);
         assert_eq!(app.next_loop_deadline(now, false), baseline);
+    }
+
+    #[test]
+    fn tab_orbit_slide_arms_and_disarms_after_a_bounded_run() {
+        let mut app = test_app();
+        let now = Instant::now();
+        app.state.view.tab_bar_rect = Rect::new(0, 0, 40, 1);
+
+        app.state.begin_tab_orbit(1);
+        app.sync_tab_orbit_deadline(now);
+        assert!(app.state.tab_orbit.is_some());
+        assert_eq!(app.tab_orbit_deadline, Some(now + TAB_ORBIT_TICK_INTERVAL));
+        assert_eq!(app.next_loop_deadline(now, false), app.tab_orbit_deadline);
+
+        for tick in 1..=TAB_ORBIT_FRAMES {
+            assert!(app.tick_tab_orbit(now));
+            if app.state.tab_orbit.is_none() {
+                assert_eq!(tick, TAB_ORBIT_FRAMES, "slide ended on the wrong tick");
+                break;
+            }
+        }
+
+        assert_eq!(app.state.tab_orbit, None);
+        assert_eq!(app.tab_orbit_deadline, None);
+    }
+
+    #[test]
+    fn a_hidden_tab_row_schedules_nothing() {
+        // No row on screen means no perimeter to run, so no wake-up is paid for.
+        let mut app = test_app();
+        let now = Instant::now();
+        app.state.view.tab_bar_rect = Rect::default();
+        let baseline = app.next_loop_deadline(now, false);
+
+        app.state.begin_tab_orbit(1);
+        app.sync_tab_orbit_deadline(now);
+
+        assert_eq!(app.state.tab_orbit, None);
+        assert_eq!(app.tab_orbit_deadline, None);
+        assert_eq!(app.next_loop_deadline(now, false), baseline);
+    }
+
+    #[test]
+    fn tab_orbit_slide_disarms_when_the_row_disappears() {
+        let mut app = test_app();
+        let now = Instant::now();
+        app.state.view.tab_bar_rect = Rect::new(0, 0, 40, 1);
+        app.state.begin_tab_orbit(1);
+        app.sync_tab_orbit_deadline(now);
+        assert!(app.tab_orbit_deadline.is_some());
+
+        app.state.view.tab_bar_rect = Rect::default();
+        assert!(app.tick_tab_orbit(now));
+
+        assert_eq!(app.state.tab_orbit, None);
+        assert_eq!(app.tab_orbit_deadline, None);
+    }
+
+    #[test]
+    fn pane_focus_orbit_needs_a_border_to_run_along() {
+        // A lone pane with no borders has no perimeter, so a focus change must
+        // schedule nothing at all.
+        let mut app = test_app();
+        let now = Instant::now();
+        app.state.view.pane_infos = vec![crate::layout::PaneInfo {
+            id: crate::layout::PaneId::alloc(),
+            rect: Rect::new(0, 0, 40, 10),
+            inner_rect: Rect::new(0, 0, 40, 10),
+            scrollbar_rect: None,
+            borders: ratatui::widgets::Borders::NONE,
+            is_focused: true,
+        }];
+        let baseline = app.next_loop_deadline(now, false);
+
+        app.state.begin_pane_focus_orbit();
+        app.sync_pane_orbit_deadline(now);
+
+        assert_eq!(app.state.pane_focus_orbit, None);
+        assert_eq!(app.pane_orbit_deadline, None);
+        assert_eq!(app.next_loop_deadline(now, false), baseline);
+    }
+
+    #[test]
+    fn pane_focus_orbit_arms_and_disarms_after_one_lap() {
+        let mut app = test_app();
+        let now = Instant::now();
+        app.state.view.pane_infos = vec![crate::layout::PaneInfo {
+            id: crate::layout::PaneId::alloc(),
+            rect: Rect::new(0, 0, 40, 10),
+            inner_rect: Rect::new(1, 1, 38, 8),
+            scrollbar_rect: None,
+            borders: ratatui::widgets::Borders::ALL,
+            is_focused: true,
+        }];
+
+        app.state.begin_pane_focus_orbit();
+        app.sync_pane_orbit_deadline(now);
+        assert_eq!(app.state.pane_focus_orbit, Some(0));
+        assert_eq!(
+            app.pane_orbit_deadline,
+            Some(now + PANE_ORBIT_TICK_INTERVAL)
+        );
+        assert_eq!(app.next_loop_deadline(now, false), app.pane_orbit_deadline);
+
+        for tick in 1..=PANE_ORBIT_FRAMES {
+            assert!(app.tick_pane_orbit(now));
+            if app.state.pane_focus_orbit.is_none() {
+                assert_eq!(tick, PANE_ORBIT_FRAMES, "lap ended on the wrong tick");
+                break;
+            }
+        }
+
+        assert_eq!(app.state.pane_focus_orbit, None);
+        assert_eq!(app.pane_orbit_deadline, None);
+    }
+
+    #[test]
+    fn pane_focus_orbit_disarms_when_the_border_disappears() {
+        let mut app = test_app();
+        let now = Instant::now();
+        app.state.view.pane_infos = vec![crate::layout::PaneInfo {
+            id: crate::layout::PaneId::alloc(),
+            rect: Rect::new(0, 0, 40, 10),
+            inner_rect: Rect::new(1, 1, 38, 8),
+            scrollbar_rect: None,
+            borders: ratatui::widgets::Borders::ALL,
+            is_focused: true,
+        }];
+        app.state.begin_pane_focus_orbit();
+        app.sync_pane_orbit_deadline(now);
+        assert!(app.pane_orbit_deadline.is_some());
+
+        // A sibling closing can leave the survivor borderless mid-lap.
+        app.state.view.pane_infos.clear();
+        assert!(app.tick_pane_orbit(now));
+
+        assert_eq!(app.state.pane_focus_orbit, None);
+        assert_eq!(app.pane_orbit_deadline, None);
+    }
+
+    #[test]
+    fn tab_orbit_sync_self_heals_a_leaked_deadline() {
+        let mut app = test_app();
+        let now = Instant::now();
+        app.tab_orbit_deadline = Some(now + TAB_ORBIT_TICK_INTERVAL);
+
+        app.sync_tab_orbit_deadline(now);
+
+        assert_eq!(app.tab_orbit_deadline, None);
     }
 
     #[test]

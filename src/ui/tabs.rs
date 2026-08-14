@@ -1,17 +1,32 @@
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
+    text::{Line, Span},
     widgets::Paragraph,
     Frame,
 };
 
 use super::text::display_width_u16;
-use super::widgets::panel_contrast_fg;
-use crate::app::AppState;
+use crate::app::{AppState, TAB_ORBIT_CORNER_FRAMES, TAB_ORBIT_EDGE_FRAMES, TAB_ORBIT_FRAMES};
 
 const MIN_TAB_WIDTH: u16 = 8;
 const NEW_TAB_WIDTH: u16 = 3;
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
+
+/// Kagi (corner bracket) marks flanking the active tab's name.
+///
+/// These are the halfwidth forms, one column each, with their spacing written
+/// out rather than inherited from the glyph box. The fullwidth forms draw their
+/// ink in the left half of a two-column cell, so both marks push their gap to
+/// the right and the name ends up off-centre between them.
+///
+/// Active and inactive tabs both spend [`TAB_MARK_COLUMNS`] on each side, so
+/// every label starts at the same offset and focus never reflows the row.
+const KAGI_MARK_OPEN: &str = "｢";
+const KAGI_MARK_CLOSE: &str = "｣";
+const KAGI_OPEN: &str = " ｢";
+const KAGI_CLOSE: &str = "｣ ";
+const TAB_MARK_COLUMNS: u16 = 2;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TabBarView {
@@ -24,7 +39,7 @@ pub(crate) struct TabBarView {
 
 fn tab_width(ws: &crate::workspace::Workspace, tab_idx: usize) -> u16 {
     display_width_u16(&tab_chrome_label(ws, tab_idx))
-        .saturating_add(4)
+        .saturating_add(TAB_MARK_COLUMNS.saturating_mul(2))
         .max(MIN_TAB_WIDTH)
 }
 
@@ -54,7 +69,7 @@ fn layout_tab_hit_areas(ws: &crate::workspace::Workspace, area: Rect, scroll: us
         let desired = tab_width(ws, idx);
         let remaining = right.saturating_sub(x);
         let width = desired.min(remaining).max(1);
-        *rect = Rect::new(x, area.y, width, 1);
+        *rect = Rect::new(x, area.y, width, area.height.max(1));
         x = x.saturating_add(width + 1);
     }
     rects
@@ -149,7 +164,7 @@ pub(crate) fn compute_tab_bar_view(
             new_tab_x,
             area.y,
             area_right.saturating_sub(new_tab_x).min(NEW_TAB_WIDTH),
-            1,
+            area.height.max(1),
         );
         return TabBarView {
             scroll: 0,
@@ -160,7 +175,12 @@ pub(crate) fn compute_tab_bar_view(
         };
     }
 
-    let left_hit_area = Rect::new(area.x, area.y, TAB_SCROLL_BUTTON_WIDTH.min(area.width), 1);
+    let left_hit_area = Rect::new(
+        area.x,
+        area.y,
+        TAB_SCROLL_BUTTON_WIDTH.min(area.width),
+        area.height.max(1),
+    );
     let tab_area_x = left_hit_area.x + left_hit_area.width;
     let reserved_trailing_width = NEW_TAB_WIDTH.saturating_add(TAB_SCROLL_BUTTON_WIDTH);
     let tab_area_right = area_right.saturating_sub(reserved_trailing_width);
@@ -185,14 +205,14 @@ pub(crate) fn compute_tab_bar_view(
         area_right
             .saturating_sub(trailing_x)
             .min(TAB_SCROLL_BUTTON_WIDTH),
-        1,
+        area.height.max(1),
     );
     let new_tab_x = right_hit_area.x + right_hit_area.width;
     let new_tab_hit_area = Rect::new(
         new_tab_x,
         area.y,
         area_right.saturating_sub(new_tab_x).min(NEW_TAB_WIDTH),
-        1,
+        area.height.max(1),
     );
 
     TabBarView {
@@ -247,6 +267,189 @@ fn tab_drop_indicator_x(
     None
 }
 
+/// Columns the tab's name occupies, excluding its marks and any width the
+/// minimum-tab-width padding adds.
+///
+/// The switch cue is anchored to the name, not to the tab's hit area: a short
+/// name in a minimum-width tab would otherwise get a bar running well past it.
+pub(crate) fn tab_label_span(rect: Rect, label_width: u16) -> Option<(u16, u16)> {
+    let marks = TAB_MARK_COLUMNS.saturating_mul(2);
+    if rect.width <= marks || label_width == 0 {
+        return None;
+    }
+    let start = rect.x.saturating_add(TAB_MARK_COLUMNS);
+    let end = start.saturating_add(label_width).min(
+        rect.x
+            .saturating_add(rect.width.saturating_sub(TAB_MARK_COLUMNS)),
+    );
+    (end > start).then_some((start, end))
+}
+
+/// Where a mark sits on the selected tab's one-row perimeter.
+///
+/// The four corners of that box collapse onto the two mark columns, told apart
+/// by whether the mark is underlined: the top-right and bottom-right corners
+/// are the same cell, once above the line and once on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabOrbitStep {
+    /// A corner: both strokes united, at one of the mark columns.
+    Corner { x: u16, opening: bool, bottom: bool },
+    /// An edge run sweeping `from..=to`: an underline along the bottom, a lit
+    /// run of the name along the top.
+    Edge { from: u16, to: u16, bottom: bool },
+}
+
+/// Resolve a lap frame to the cells it draws.
+///
+/// `open_x` and `close_x` are the tab's mark columns; the name lies between
+/// them. Returns `None` once the lap is over and the tab settles.
+pub(crate) fn tab_orbit_step(open_x: u16, close_x: u16, frame: u16) -> Option<TabOrbitStep> {
+    if frame >= TAB_ORBIT_FRAMES || close_x <= open_x {
+        return None;
+    }
+    let (c, e) = (TAB_ORBIT_CORNER_FRAMES, TAB_ORBIT_EDGE_FRAMES);
+    let inner_from = open_x + 1;
+    let inner_to = close_x.saturating_sub(1);
+    let span = inner_to.saturating_sub(inner_from).saturating_add(1);
+
+    // Sweep `step` of `e` across the name, left to right.
+    let sweep = |step: u16| -> (u16, u16) {
+        let at = |s: u16| ((u32::from(s) * u32::from(span)) / u32::from(e)) as u16;
+        let from = inner_from + at(step);
+        let to = (inner_from + at(step + 1)).saturating_sub(1).max(from);
+        (from, to.min(inner_to))
+    };
+
+    let step = if frame < c {
+        TabOrbitStep::Corner {
+            x: open_x,
+            opening: true,
+            bottom: false,
+        }
+    } else if frame < c + e {
+        if span == 0 {
+            return None;
+        }
+        let (from, to) = sweep(frame - c);
+        TabOrbitStep::Edge {
+            from,
+            to,
+            bottom: false,
+        }
+    } else if frame < c * 2 + e {
+        TabOrbitStep::Corner {
+            x: close_x,
+            opening: false,
+            bottom: false,
+        }
+    } else if frame < c * 3 + e {
+        TabOrbitStep::Corner {
+            x: close_x,
+            opening: false,
+            bottom: true,
+        }
+    } else if frame < c * 3 + e * 2 {
+        if span == 0 {
+            return None;
+        }
+        // The bottom leg runs the other way, so mirror the sweep.
+        let (from, to) = sweep(e - 1 - (frame - (c * 3 + e)));
+        TabOrbitStep::Edge {
+            from,
+            to,
+            bottom: true,
+        }
+    } else {
+        TabOrbitStep::Corner {
+            x: open_x,
+            opening: true,
+            bottom: true,
+        }
+    };
+    Some(step)
+}
+
+/// Draw one mark of the lap.
+fn draw_tab_orbit_step(app: &AppState, frame: &mut Frame, clip: Rect, y: u16, step: TabOrbitStep) {
+    let accent = app.palette.accent;
+    let in_view = |x: u16| x >= clip.x && x < clip.x.saturating_add(clip.width);
+    match step {
+        TabOrbitStep::Corner { x, opening, bottom } => {
+            if !in_view(x) {
+                return;
+            }
+            let mut style = Style::default().fg(accent);
+            if bottom {
+                style = style
+                    .add_modifier(Modifier::UNDERLINED)
+                    .underline_color(accent);
+            }
+            frame.buffer_mut()[(x, y)]
+                .set_symbol(if opening {
+                    KAGI_MARK_OPEN
+                } else {
+                    KAGI_MARK_CLOSE
+                })
+                .set_style(style);
+        }
+        TabOrbitStep::Edge { from, to, bottom } => {
+            for x in from..=to {
+                if !in_view(x) {
+                    continue;
+                }
+                let cell = &mut frame.buffer_mut()[(x, y)];
+                if bottom {
+                    // The bottom edge is an underline, so the name survives it.
+                    let style = cell
+                        .style()
+                        .add_modifier(Modifier::UNDERLINED)
+                        .underline_color(accent);
+                    cell.set_style(style);
+                } else {
+                    // A cell holds one glyph, and the top edge shares its cells
+                    // with the name. Underline is an attribute so the bottom
+                    // edge can coexist with the text, but there is no overline
+                    // modifier to match it — drawing a stroke here would evict
+                    // the letter. So the top edge travels as colour instead.
+                    let style = cell.style().fg(accent).add_modifier(Modifier::BOLD);
+                    cell.set_style(style);
+                }
+            }
+        }
+    }
+}
+
+/// Run both marks once around the selected tab, half a lap apart.
+fn render_tab_orbit(
+    app: &AppState,
+    ws: &crate::workspace::Workspace,
+    frame: &mut Frame,
+    area: Rect,
+    label_y: u16,
+) {
+    let Some(orbit) = app.tab_orbit.as_ref() else {
+        return;
+    };
+    let Some(rect) = app.view.tab_hit_areas.get(orbit.tab).copied() else {
+        return;
+    };
+    let Some((label_start, label_end)) =
+        tab_label_span(rect, display_width_u16(&tab_chrome_label(ws, orbit.tab)))
+    else {
+        return;
+    };
+    let (open_x, close_x) = (label_start.saturating_sub(1), label_end);
+
+    // Half a lap apart, so they start where the settled tab draws them and
+    // trade places by the end.
+    for offset in [0, TAB_ORBIT_FRAMES / 2] {
+        let at = (orbit.frame + offset) % TAB_ORBIT_FRAMES;
+        if let Some(step) = tab_orbit_step(open_x, close_x, at) {
+            draw_tab_orbit_step(app, frame, area, label_y, step);
+        }
+    }
+}
+
 pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -258,6 +461,8 @@ pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
         return;
     };
     let p = &app.palette;
+    let label_y = area.y;
+    let label_row = |rect: Rect| Rect::new(rect.x, label_y, rect.width, 1);
 
     frame.render_widget(
         Paragraph::new(" ".repeat(area.width as usize)).style(Style::default().bg(p.panel_bg)),
@@ -285,31 +490,25 @@ pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
 
     if app.mouse_capture && app.view.tab_scroll_left_hit_area.width > 0 {
         let style = if can_scroll_left {
-            Style::default().fg(p.overlay1).bg(p.surface0)
+            Style::default().fg(p.overlay1)
         } else {
-            Style::default()
-                .fg(p.overlay0)
-                .bg(p.surface0)
-                .add_modifier(Modifier::DIM)
+            Style::default().fg(p.overlay0).add_modifier(Modifier::DIM)
         };
         frame.render_widget(
             Paragraph::new(" < ").style(style),
-            app.view.tab_scroll_left_hit_area,
+            label_row(app.view.tab_scroll_left_hit_area),
         );
     }
 
     if app.mouse_capture && app.view.tab_scroll_right_hit_area.width > 0 {
         let style = if can_scroll_right {
-            Style::default().fg(p.overlay1).bg(p.surface0)
+            Style::default().fg(p.overlay1)
         } else {
-            Style::default()
-                .fg(p.overlay0)
-                .bg(p.surface0)
-                .add_modifier(Modifier::DIM)
+            Style::default().fg(p.overlay0).add_modifier(Modifier::DIM)
         };
         frame.render_widget(
             Paragraph::new(" > ").style(style),
-            app.view.tab_scroll_right_hit_area,
+            label_row(app.view.tab_scroll_right_hit_area),
         );
     }
 
@@ -321,25 +520,47 @@ pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
             continue;
         }
         let active = idx == ws.active_tab;
-        let style = if active {
-            let base = Style::default().fg(panel_contrast_fg(p)).bg(p.accent);
-            if tab.is_auto_named() {
-                base
-            } else {
-                base.add_modifier(Modifier::BOLD)
-            }
-        } else if tab.is_auto_named() {
-            Style::default()
-                .fg(p.overlay0)
-                .bg(p.surface0)
-                .add_modifier(Modifier::DIM)
+        let auto_named = tab.is_auto_named();
+        let (mark_style, name_style) = if active {
+            let name = Style::default().fg(p.text);
+            (
+                Style::default().fg(p.accent),
+                if auto_named {
+                    name
+                } else {
+                    name.add_modifier(Modifier::BOLD)
+                },
+            )
+        } else if auto_named {
+            let dim = Style::default().fg(p.overlay0).add_modifier(Modifier::DIM);
+            (dim, dim)
         } else {
-            Style::default().fg(p.overlay1).bg(p.surface0)
+            let quiet = Style::default().fg(p.overlay1);
+            (quiet, quiet)
         };
-        let width = rect.width as usize;
-        let name = tab_chrome_label(ws, idx);
-        let text = format!(" {:width$}", name, width = width.saturating_sub(1));
-        frame.render_widget(Paragraph::new(text).style(style), rect);
+
+        // While a switch is in flight the marks are in transit, so the tab they
+        // are landing on must not draw a second, stationary pair.
+        let (open, close) = if active && app.tab_orbit.is_none() {
+            (KAGI_OPEN, KAGI_CLOSE)
+        } else {
+            ("  ", "  ")
+        };
+
+        let label = tab_chrome_label(ws, idx);
+        let used = TAB_MARK_COLUMNS
+            .saturating_mul(2)
+            .saturating_add(display_width_u16(&label));
+        let pad = rect.width.saturating_sub(used) as usize;
+        let mut spans = vec![
+            Span::styled(open, mark_style),
+            Span::styled(label, name_style),
+            Span::styled(close, mark_style),
+        ];
+        if pad > 0 {
+            spans.push(Span::styled(" ".repeat(pad), name_style));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), label_row(rect));
     }
 
     if let Some(crate::app::state::DragState {
@@ -353,7 +574,7 @@ pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
     {
         if *ws_idx == active_ws_idx {
             if let Some(x) = tab_drop_indicator_x(app, ws, *insert_idx) {
-                frame.buffer_mut()[(x.min(area.x + area.width.saturating_sub(1)), area.y)]
+                frame.buffer_mut()[(x.min(area.x + area.width.saturating_sub(1)), label_y)]
                     .set_symbol("│")
                     .set_style(Style::default().fg(p.accent));
             }
@@ -363,7 +584,7 @@ pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
     if app.mouse_capture && app.view.new_tab_hit_area.width > 0 {
         frame.render_widget(
             Paragraph::new(" + ").style(Style::default().fg(p.overlay1)),
-            app.view.new_tab_hit_area,
+            label_row(app.view.new_tab_hit_area),
         );
     }
 
@@ -374,7 +595,7 @@ pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
             area.x
         };
         if x < area.x + area.width {
-            frame.buffer_mut()[(x, area.y)]
+            frame.buffer_mut()[(x, label_y)]
                 .set_symbol("…")
                 .set_style(Style::default().fg(p.overlay0));
         }
@@ -386,11 +607,13 @@ pub(super) fn render_tab_bar(app: &AppState, frame: &mut Frame, area: Rect) {
             area.x + area.width.saturating_sub(1)
         };
         if x >= area.x && x < area.x + area.width {
-            frame.buffer_mut()[(x, area.y)]
+            frame.buffer_mut()[(x, label_y)]
                 .set_symbol("…")
                 .set_style(Style::default().fg(p.overlay0));
         }
     }
+
+    render_tab_orbit(app, ws, frame, area, label_y);
 }
 
 #[cfg(test)]
@@ -428,9 +651,12 @@ mod tests {
             .draw(|frame| render_tab_bar(&app, frame, app.view.tab_bar_rect))
             .unwrap();
 
-        let row = buffer_row_text(terminal.backend().buffer(), app.view.tab_bar_rect, 0);
-        assert!(row.contains(" 1 Z"), "tab row: {row:?}");
-        assert!(row.contains(" test Z"), "tab row: {row:?}");
+        let buffer = terminal.backend().buffer();
+        let row = buffer_row_text(buffer, app.view.tab_bar_rect, 0);
+        let active = app.view.tab_hit_areas[0];
+        assert_eq!(buffer[(active.x + 1, active.y)].symbol(), "｢");
+        assert!(row.contains("1 Z｣"), "tab row: {row:?}");
+        assert!(row.contains("test Z"), "tab row: {row:?}");
         assert_eq!(app.workspaces[0].tab_display_name(0).as_deref(), Some("1"));
         assert_eq!(
             app.workspaces[0].tab_display_name(custom_tab).as_deref(),
@@ -456,11 +682,295 @@ mod tests {
             .unwrap();
 
         let tab_rect = app.view.tab_hit_areas[0];
-        let style = terminal.backend().buffer()[(tab_rect.x + 1, tab_rect.y)].style();
+        let buffer = terminal.backend().buffer();
+        // The mark carries the accent; the name stays readable text weight.
+        let mark = buffer[(tab_rect.x, tab_rect.y)].style();
+        let name = buffer[(tab_rect.x + TAB_MARK_COLUMNS, tab_rect.y)].style();
 
-        assert_eq!(style.bg, Some(app.palette.accent));
-        assert!(!style.add_modifier.contains(Modifier::DIM));
-        assert!(!style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(mark.fg, Some(app.palette.accent));
+        assert_eq!(name.fg, Some(app.palette.text));
+        assert!(!name.add_modifier.contains(Modifier::DIM));
+        assert!(!name.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn active_tab_reads_as_quiet_text_without_a_filled_slab() {
+        let mut app = AppState::test_new();
+        let mut ws = Workspace::test_new("test");
+        ws.tabs[0].set_custom_name("issue-tracker".into());
+
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.view.tab_bar_rect = Rect::new(0, 0, 40, 1);
+        let view = compute_tab_bar_view(&app.workspaces[0], app.view.tab_bar_rect, 0, true, false);
+        app.view.tab_hit_areas = view.tab_hit_areas;
+
+        let backend = TestBackend::new(40, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render_tab_bar(&app, frame, app.view.tab_bar_rect))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let row = buffer_row_text(buffer, app.view.tab_bar_rect, 0);
+        let tab_rect = app.view.tab_hit_areas[0];
+        // The open mark is double-width, so assert it at the cell it occupies.
+        assert_eq!(buffer[(tab_rect.x + 1, tab_rect.y)].symbol(), "｢");
+        assert!(row.contains("issue-tracker｣"), "tab row: {row:?}");
+
+        // The accent must not be painted as a background field anywhere.
+        for x in tab_rect.x..tab_rect.x + tab_rect.width {
+            assert_ne!(
+                buffer[(x, tab_rect.y)].style().bg,
+                Some(app.palette.accent),
+                "column {x} still fills with the accent"
+            );
+        }
+    }
+
+    #[test]
+    fn switch_cue_is_anchored_to_the_name_not_the_tab() {
+        // A short name in a minimum-width tab must not get a bar running past it.
+        let short = Rect::new(0, 0, MIN_TAB_WIDTH, 1);
+        let (start, end) = tab_label_span(short, 1).expect("span exists");
+        assert_eq!((start, end), (short.x + 2, short.x + 3));
+        assert!(
+            end < short.x + short.width - TAB_MARK_COLUMNS,
+            "bar should stop short of the padded tab edge"
+        );
+
+        // A name that fills its tab spans everything between the marks.
+        let full = Rect::new(0, 0, 17, 1);
+        assert_eq!(tab_label_span(full, 13), Some((2, 15)));
+
+        // Nothing to underline when the tab is all marks, or has no name.
+        assert_eq!(tab_label_span(Rect::new(0, 0, 4, 1), 3), None);
+        assert_eq!(tab_label_span(full, 0), None);
+    }
+
+    #[test]
+    fn a_lap_visits_all_four_corners_and_both_edges() {
+        // The point of the lap is watching a corner flatten into a stroke and
+        // reform at the next corner, so every corner must get frames of its own.
+        let (open_x, close_x) = (4u16, 18u16);
+        let mut corners = Vec::new();
+        let mut edges = Vec::new();
+        for f in 0..TAB_ORBIT_FRAMES {
+            match tab_orbit_step(open_x, close_x, f).expect("frame in the lap") {
+                TabOrbitStep::Corner { x, opening, bottom } => {
+                    corners.push((x, opening, bottom));
+                }
+                TabOrbitStep::Edge { bottom, .. } => edges.push(bottom),
+            }
+        }
+        corners.dedup();
+        assert_eq!(
+            corners,
+            vec![
+                (open_x, true, false),   // top-left
+                (close_x, false, false), // top-right
+                (close_x, false, true),  // bottom-right
+                (open_x, true, true),    // bottom-left
+            ],
+            "lap corners: {corners:?}"
+        );
+        edges.dedup();
+        assert_eq!(edges, vec![false, true], "top edge then bottom edge");
+
+        // Past the last frame the tab settles.
+        assert_eq!(tab_orbit_step(open_x, close_x, TAB_ORBIT_FRAMES), None);
+    }
+
+    #[test]
+    fn lap_edges_sweep_opposite_ways_and_cover_the_name() {
+        let (open_x, close_x) = (4u16, 18u16);
+        let (mut top, mut bottom) = (Vec::new(), Vec::new());
+        for f in 0..TAB_ORBIT_FRAMES {
+            if let Some(TabOrbitStep::Edge {
+                from,
+                to,
+                bottom: is_bottom,
+            }) = tab_orbit_step(open_x, close_x, f)
+            {
+                let target = if is_bottom { &mut bottom } else { &mut top };
+                target.push((from, to));
+            }
+        }
+
+        // The top runs left to right, the bottom comes back right to left.
+        assert!(top.windows(2).all(|w| w[1].0 >= w[0].0), "top: {top:?}");
+        assert!(
+            bottom.windows(2).all(|w| w[1].0 <= w[0].0),
+            "bottom: {bottom:?}"
+        );
+        // Between them they cover every cell of the name.
+        for run in [&top, &bottom] {
+            let covered: std::collections::HashSet<u16> =
+                run.iter().flat_map(|(a, b)| *a..=*b).collect();
+            assert_eq!(
+                covered.len(),
+                usize::from(close_x - open_x - 1),
+                "a leg skipped part of the name: {run:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_two_marks_stay_half_a_lap_apart() {
+        // They begin where the settled tab draws them, opposite corners, and
+        // trade places over the lap.
+        let (open_x, close_x) = (4u16, 18u16);
+        let half = TAB_ORBIT_FRAMES / 2;
+
+        assert_eq!(
+            tab_orbit_step(open_x, close_x, 0),
+            Some(TabOrbitStep::Corner {
+                x: open_x,
+                opening: true,
+                bottom: false
+            })
+        );
+        assert_eq!(
+            tab_orbit_step(open_x, close_x, half),
+            Some(TabOrbitStep::Corner {
+                x: close_x,
+                opening: false,
+                bottom: true
+            })
+        );
+    }
+
+    #[test]
+    fn no_leg_of_the_lap_erases_the_name() {
+        // A cell holds one glyph. The bottom edge is an underline attribute and
+        // the top edge is a colour sweep, so the name survives every frame.
+        let mut app = AppState::test_new();
+        let mut ws = Workspace::test_new("test");
+        ws.tabs[0].set_custom_name("issue-tracker".into());
+
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.view.tab_bar_rect = Rect::new(0, 0, 40, 1);
+        let view = compute_tab_bar_view(&app.workspaces[0], app.view.tab_bar_rect, 0, true, false);
+        app.view.tab_hit_areas = view.tab_hit_areas;
+
+        for frame_idx in 0..TAB_ORBIT_FRAMES {
+            app.tab_orbit = Some(crate::app::state::TabOrbit {
+                tab: 0,
+                frame: frame_idx,
+            });
+
+            let backend = TestBackend::new(40, 1);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| render_tab_bar(&app, frame, app.view.tab_bar_rect))
+                .unwrap();
+
+            let row = buffer_row_text(terminal.backend().buffer(), app.view.tab_bar_rect, 0);
+            assert!(
+                row.contains("issue-tracker"),
+                "frame {frame_idx} lost the name: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_top_leg_lights_the_name_and_the_bottom_leg_underlines_it() {
+        let mut app = AppState::test_new();
+        let mut ws = Workspace::test_new("test");
+        ws.tabs[0].set_custom_name("issue-tracker".into());
+
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.view.tab_bar_rect = Rect::new(0, 0, 40, 1);
+        let view = compute_tab_bar_view(&app.workspaces[0], app.view.tab_bar_rect, 0, true, false);
+        app.view.tab_hit_areas = view.tab_hit_areas;
+        let tab = app.view.tab_hit_areas[0];
+        let (start, end) = tab_label_span(tab, 13).expect("span");
+
+        let mut lit = false;
+        let mut underlined = false;
+        for frame_idx in 0..TAB_ORBIT_FRAMES {
+            app.tab_orbit = Some(crate::app::state::TabOrbit {
+                tab: 0,
+                frame: frame_idx,
+            });
+            let backend = TestBackend::new(40, 1);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| render_tab_bar(&app, frame, app.view.tab_bar_rect))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            for x in start..end {
+                let style = buffer[(x, 0)].style();
+                lit |= style.fg == Some(app.palette.accent);
+                underlined |= style.add_modifier.contains(Modifier::UNDERLINED);
+            }
+        }
+
+        assert!(lit, "the top leg never lit the name");
+        assert!(underlined, "the bottom leg never underlined the name");
+    }
+
+    #[test]
+    fn the_bottom_leg_never_erases_the_name() {
+        let mut app = AppState::test_new();
+        let mut ws = Workspace::test_new("test");
+        ws.tabs[0].set_custom_name("issue-tracker".into());
+
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.view.tab_bar_rect = Rect::new(0, 0, 40, 1);
+        let view = compute_tab_bar_view(&app.workspaces[0], app.view.tab_bar_rect, 0, true, false);
+        app.view.tab_hit_areas = view.tab_hit_areas;
+
+        // Half-way through the lap neither mark is on the top edge, so nothing
+        // is overwritten: one mark sits underlined at the closing column while
+        // the other has just reached the opening one.
+        app.tab_orbit = Some(crate::app::state::TabOrbit {
+            tab: 0,
+            frame: TAB_ORBIT_FRAMES / 2,
+        });
+
+        let backend = TestBackend::new(40, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render_tab_bar(&app, frame, app.view.tab_bar_rect))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let row = buffer_row_text(buffer, app.view.tab_bar_rect, 0);
+        assert!(row.contains("issue-tracker"), "row: {row:?}");
+
+        // The mark on the bottom edge is underlined; the one above it is not.
+        let tab = app.view.tab_hit_areas[0];
+        let (start, end) = tab_label_span(tab, 13).expect("span");
+        let underlined = |x: u16| {
+            buffer[(x, 0)]
+                .style()
+                .add_modifier
+                .contains(Modifier::UNDERLINED)
+        };
+        assert!(underlined(end), "closing mark should be on the bottom edge");
+        assert!(
+            !underlined(start - 1),
+            "opening mark should be on the top edge"
+        );
+    }
+
+    #[test]
+    fn tab_widths_are_stable_across_focus_changes() {
+        let mut ws = Workspace::test_new("test");
+        ws.tabs[0].set_custom_name("issue-tracker".into());
+        ws.test_add_tab(Some("logs"));
+        let area = Rect::new(0, 0, 60, 1);
+
+        let before: Vec<Rect> = layout_tab_hit_areas(&ws, area, 0);
+        ws.switch_tab(1);
+        let after: Vec<Rect> = layout_tab_hit_areas(&ws, area, 0);
+
+        // Every tab reserves the mark columns, so focus never reflows the row.
+        assert_eq!(before, after);
     }
 
     #[test]
