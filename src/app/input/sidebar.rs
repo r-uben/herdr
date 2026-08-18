@@ -2,6 +2,9 @@ use ratatui::layout::Rect;
 
 use crate::app::state::{AppState, ViewLayout};
 
+/// Display width of the sidebar's `+ new` label.
+pub(crate) const SIDEBAR_NEW_BUTTON_LABEL_WIDTH: u16 = 5;
+
 use super::ScrollbarClickTarget;
 
 impl AppState {
@@ -165,6 +168,8 @@ impl AppState {
         }
     }
 
+    /// Bottom row of the spaces section. Nothing renders here; it is reserved
+    /// so the last space card keeps a blank row above the section divider.
     pub(crate) fn sidebar_footer_rect(&self) -> Rect {
         let ws_area = self.workspace_list_rect();
         if ws_area == Rect::default() {
@@ -174,26 +179,50 @@ impl AppState {
         Rect::new(ws_area.x, y, ws_area.width, 1)
     }
 
+    /// `+ new` sits right-aligned on the `spaces` header row, mirroring the
+    /// agent panel's right-aligned sort toggle. The scrollbar and the worktree
+    /// group chevron both live in the body, so the header's right edge is free.
     pub(crate) fn sidebar_new_button_rect(&self) -> Rect {
-        let footer = self.sidebar_footer_rect();
-        let width = 5u16.min(footer.width.max(1));
-        Rect::new(footer.x, footer.y, width, footer.height)
+        let ws_area = self.workspace_list_rect();
+        if ws_area == Rect::default() || ws_area.height == 0 {
+            return Rect::default();
+        }
+        let width = SIDEBAR_NEW_BUTTON_LABEL_WIDTH.min(ws_area.width.max(1));
+        let x = ws_area.x + ws_area.width.saturating_sub(width);
+        Rect::new(x, ws_area.y, width, 1)
     }
 
+    /// `menu` is a global action rather than a spaces action, so it sits on the
+    /// sidebar's bottom bar beside the collapse toggle instead of inside the
+    /// spaces section. `global_menu_rect` opens upward from here unchanged.
     pub(crate) fn global_launcher_rect(&self) -> Rect {
         if self.view.layout == ViewLayout::Mobile {
             return self.view.mobile_menu_hit_area;
         }
 
-        let footer = self.sidebar_footer_rect();
+        let sidebar = self.view.sidebar_rect;
+        if self.sidebar_collapsed || sidebar.width <= 1 || sidebar.height == 0 {
+            return Rect::default();
+        }
+
+        let toggle = crate::ui::expanded_sidebar_toggle_rect(sidebar);
+        if toggle == Rect::default() {
+            return Rect::default();
+        }
+
         let width = if self.global_menu_attention_badge_visible() {
             8
         } else {
             6
+        };
+        // One blank column keeps the label off the toggle glyph.
+        let available = toggle.x.saturating_sub(sidebar.x).saturating_sub(1);
+        let width = width.min(available);
+        if width == 0 {
+            return Rect::default();
         }
-        .min(footer.width.max(1));
-        let x = footer.x + footer.width.saturating_sub(width);
-        Rect::new(x, footer.y, width, footer.height)
+        let x = toggle.x.saturating_sub(1).saturating_sub(width);
+        Rect::new(x, toggle.y, width, 1)
     }
 
     pub(crate) fn global_menu_labels(&self) -> Vec<&'static str> {

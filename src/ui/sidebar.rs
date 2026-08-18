@@ -1012,7 +1012,35 @@ pub(super) fn render_sidebar(
 
     render_workspace_list(app, terminal_runtimes, frame, ws_area, is_navigating);
     render_agent_detail(app, terminal_runtimes, frame, detail_area);
+    render_global_launcher(app, frame, p);
     render_sidebar_toggle(app, frame, area, false, p);
+}
+
+/// Draws `menu` on the sidebar's bottom bar, left of the collapse toggle.
+fn render_global_launcher(app: &AppState, frame: &mut Frame, p: &Palette) {
+    if !app.mouse_capture {
+        return;
+    }
+    let menu_rect = app.global_launcher_rect();
+    if menu_rect == Rect::default() {
+        return;
+    }
+
+    let menu_line = if app.global_menu_attention_badge_visible() {
+        Line::from(vec![
+            Span::styled(
+                "● ",
+                Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("menu", Style::default().fg(p.overlay0)),
+        ])
+    } else {
+        Line::from(vec![Span::styled("menu", Style::default().fg(p.overlay0))])
+    };
+    frame.render_widget(
+        Paragraph::new(menu_line).alignment(Alignment::Right),
+        menu_rect,
+    );
 }
 
 fn resolved_token_spans(
@@ -1253,6 +1281,17 @@ fn render_workspace_list(
             )])),
             Rect::new(area.x, area.y, area.width, 1),
         );
+
+        if app.mouse_capture {
+            let new_rect = app.sidebar_new_button_rect();
+            if new_rect != Rect::default() {
+                frame.render_widget(
+                    Paragraph::new(Span::styled("+ new", Style::default().fg(p.overlay0)))
+                        .alignment(Alignment::Right),
+                    new_rect,
+                );
+            }
+        }
     }
 
     let metrics = workspace_list_scroll_metrics(app, area);
@@ -1434,31 +1473,6 @@ fn render_workspace_list(
 
     if let Some(track) = scrollbar_rect {
         render_scrollbar(frame, metrics, track, p.surface_dim, p.overlay0, "▕");
-    }
-
-    if app.mouse_capture && list_bottom > area.y {
-        let new_rect = app.sidebar_new_button_rect();
-        frame.render_widget(
-            Paragraph::new(Span::styled(" new", Style::default().fg(p.overlay0))),
-            new_rect,
-        );
-
-        let menu_rect = app.global_launcher_rect();
-        let menu_line = if app.global_menu_attention_badge_visible() {
-            Line::from(vec![
-                Span::styled(
-                    "● ",
-                    Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled("menu", Style::default().fg(p.overlay0)),
-            ])
-        } else {
-            Line::from(vec![Span::styled("menu", Style::default().fg(p.overlay0))])
-        };
-        frame.render_widget(
-            Paragraph::new(menu_line).alignment(Alignment::Right),
-            menu_rect,
-        );
     }
 }
 
@@ -1688,6 +1702,66 @@ mod tests {
             find_symbol_x(buffer, tenth, area.width, "a"),
             "single- and double-digit rows must start the name on one column",
         );
+    }
+
+    #[test]
+    fn new_sits_on_the_spaces_header_and_menu_sits_beside_the_collapse_toggle() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("alpha")];
+        let area = Rect::new(0, 0, 26, 20);
+        app.view.sidebar_rect = area;
+        app.view.workspace_card_areas = compute_workspace_card_areas(&app, area);
+
+        let mut terminal = Terminal::new(TestBackend::new(26, 20)).unwrap();
+        terminal
+            .draw(|frame| render_sidebar(&app, &TerminalRuntimeRegistry::new(), frame, area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        // `+ new` shares the header row with the section title.
+        let header = row_text(buffer, area.y, area.width);
+        assert!(header.contains("spaces"), "header row: {header:?}");
+        assert!(header.contains("+ new"), "header row: {header:?}");
+
+        // `menu` shares the bottom bar with the collapse toggle.
+        let toggle = expanded_sidebar_toggle_rect(area);
+        let footer = row_text(buffer, toggle.y, area.width);
+        assert!(footer.contains("menu"), "bottom bar: {footer:?}");
+        assert_eq!(buffer[(toggle.x, toggle.y)].symbol(), "«");
+        assert_ne!(
+            toggle.y, area.y,
+            "the bottom bar must not be the header row"
+        );
+
+        // Both hit rects must land on the glyphs that were actually drawn,
+        // otherwise the click targets drift away from the labels.
+        let new_rect = app.sidebar_new_button_rect();
+        assert_eq!(new_rect.y, area.y);
+        assert_eq!(
+            row_text(buffer, new_rect.y, area.width)
+                .get(new_rect.x as usize..(new_rect.x + new_rect.width) as usize)
+                .map(str::to_string),
+            Some("+ new".to_string()),
+        );
+
+        let menu_rect = app.global_launcher_rect();
+        assert_eq!(menu_rect.y, toggle.y);
+        assert!(
+            menu_rect.x + menu_rect.width < toggle.x,
+            "menu must not overlap the collapse toggle",
+        );
+        assert!(row_text(buffer, menu_rect.y, area.width)
+            [menu_rect.x as usize..(menu_rect.x + menu_rect.width) as usize]
+            .contains("menu"));
+    }
+
+    #[test]
+    fn collapsed_sidebar_reports_no_global_launcher_hit_area() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.view.sidebar_rect = Rect::new(0, 0, 4, 20);
+        app.sidebar_collapsed = true;
+        assert_eq!(app.global_launcher_rect(), Rect::default());
+        assert_eq!(app.sidebar_new_button_rect(), Rect::default());
     }
 
     #[test]
