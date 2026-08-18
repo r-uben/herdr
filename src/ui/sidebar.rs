@@ -11,7 +11,7 @@ use ratatui::{
 use self::tokens::{ResolvedToken, ResolvedTokenKind, SpaceTokenContext};
 use super::scrollbar::{render_scrollbar, should_show_scrollbar};
 use super::status::{state_icon, state_label, state_label_color};
-use super::text::{display_width, display_width_u16, truncate_end};
+use super::text::{abbreviate_segments, display_width, display_width_u16, truncate_end};
 use crate::app::state::{AgentPanelSort, Palette};
 use crate::app::{AppState, Mode};
 use crate::detect::AgentState;
@@ -1157,7 +1157,7 @@ fn resolved_token_spans(
             }
             ResolvedTokenKind::Workspace(text) => {
                 spans.push(Span::styled(
-                    truncate_end(text, budgets[index]),
+                    abbreviate_segments(text, budgets[index]),
                     apply_token_style(workspace_style, token.style),
                 ));
             }
