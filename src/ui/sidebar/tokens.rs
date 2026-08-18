@@ -14,6 +14,7 @@ pub(super) struct ResolvedToken {
 pub(super) enum ResolvedTokenKind {
     StateIcon,
     StateText(String),
+    Index(String),
     Workspace(String),
     Tab(String),
     Pane(String),
@@ -91,6 +92,13 @@ pub(super) fn agent_rows(
 pub(super) struct SpaceTokenContext<'a> {
     pub workspace: &'a str,
     pub branch: Option<&'a str>,
+    /// 1-based position in the visible workspace order, matching the
+    /// `switch_workspace` indexed keybinds. None hides the index token.
+    pub visible_number: Option<usize>,
+    /// Digit count of the highest visible position. The index is right-aligned
+    /// to it so every following token starts on the same column whether the
+    /// list has run past nine entries or not.
+    pub index_width: usize,
     pub state_text: &'a str,
     pub ahead_behind: Option<(usize, usize)>,
     pub tokens: &'a std::collections::HashMap<String, String>,
@@ -114,6 +122,10 @@ pub(super) fn space_rows(
                         SpaceSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(context.state_text.to_string()))
                         }
+                        SpaceSidebarToken::Index => context.visible_number.map(|number| {
+                            let width = context.index_width.max(1);
+                            ResolvedTokenKind::Index(format!("{number:>width$}"))
+                        }),
                         SpaceSidebarToken::Workspace => {
                             Some(ResolvedTokenKind::Workspace(context.workspace.to_string()))
                         }
@@ -142,8 +154,10 @@ pub(super) fn space_rows(
 }
 
 pub(super) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
-    if matches!(previous.kind, ResolvedTokenKind::StateIcon)
-        || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
+    if matches!(
+        previous.kind,
+        ResolvedTokenKind::StateIcon | ResolvedTokenKind::Index(_)
+    ) || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
     {
         " "
     } else {
@@ -296,6 +310,8 @@ mod tests {
                 SpaceTokenContext {
                     workspace: "feature",
                     branch: Some("worktree/feature"),
+                    visible_number: None,
+                    index_width: 1,
                     state_text: "idle",
                     ahead_behind: Some((2, 1)),
                     tokens: &std::collections::HashMap::new(),
@@ -307,6 +323,72 @@ mod tests {
                 ResolvedToken::unstyled(ResolvedTokenKind::Workspace("feature".into())),
             ]]
         );
+    }
+
+    #[test]
+    fn index_token_resolves_visible_number_and_hides_without_one() {
+        let config = SpacesSidebarConfig {
+            rows: vec![vec![SpaceSidebarToken::Index, SpaceSidebarToken::Workspace]],
+            ..Default::default()
+        };
+        let tokens = std::collections::HashMap::new();
+        let context = |visible_number, index_width| SpaceTokenContext {
+            workspace: "repo",
+            branch: None,
+            visible_number,
+            index_width,
+            state_text: "idle",
+            ahead_behind: None,
+            tokens: &tokens,
+            suppress_git_details: false,
+        };
+
+        assert_eq!(
+            space_rows(&config, context(Some(3), 1)),
+            vec![vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::Index("3".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Workspace("repo".into())),
+            ]]
+        );
+        assert_eq!(
+            space_rows(&config, context(None, 1)),
+            vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Workspace(
+                "repo".into()
+            ))]]
+        );
+    }
+
+    #[test]
+    fn index_token_right_aligns_to_the_widest_visible_number() {
+        let config = SpacesSidebarConfig {
+            rows: vec![vec![SpaceSidebarToken::Index, SpaceSidebarToken::Workspace]],
+            ..Default::default()
+        };
+        let tokens = std::collections::HashMap::new();
+        let index_text = |visible_number, index_width| match &space_rows(
+            &config,
+            SpaceTokenContext {
+                workspace: "repo",
+                branch: None,
+                visible_number: Some(visible_number),
+                index_width,
+                state_text: "idle",
+                ahead_behind: None,
+                tokens: &tokens,
+                suppress_git_details: false,
+            },
+        )[0][0]
+            .kind
+        {
+            ResolvedTokenKind::Index(text) => text.clone(),
+            other => panic!("expected an index token, got {other:?}"),
+        };
+
+        assert_eq!(index_text(7, 2), " 7");
+        assert_eq!(index_text(15, 2), "15");
+        assert_eq!(index_text(7, 1), "7");
+        // A number wider than the padding is never clipped.
+        assert_eq!(index_text(100, 2), "100");
     }
 
     #[test]
@@ -323,6 +405,8 @@ mod tests {
                 SpaceTokenContext {
                     workspace: "repo",
                     branch: None,
+                    visible_number: None,
+                    index_width: 1,
                     state_text: "idle",
                     ahead_behind: None,
                     tokens: &tokens,

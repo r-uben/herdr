@@ -210,6 +210,10 @@ fn workspace_row_height(app: &AppState, ws: &crate::workspace::Workspace, indent
         SpaceTokenContext {
             workspace: &label,
             branch: ws.branch().as_deref(),
+            // Sentinel: row geometry only depends on the token being present,
+            // never on the digits, so the height pass skips the order lookup.
+            visible_number: Some(0),
+            index_width: 1,
             state_text: state_label(state, seen),
             ahead_behind: ws.git_ahead_behind(),
             tokens: &token_values,
@@ -1025,6 +1029,7 @@ fn resolved_token_spans(
         .iter()
         .map(|token| match &token.kind {
             ResolvedTokenKind::StateIcon => display_width(state_icon.0),
+            ResolvedTokenKind::Index(text) => display_width(text),
             ResolvedTokenKind::GitStatus { ahead, behind } => {
                 usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
                     + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
@@ -1133,6 +1138,15 @@ fn resolved_token_spans(
                 spans.push(Span::styled(
                     state_icon.0.to_string(),
                     apply_token_style(state_icon.1, token.style),
+                ));
+            }
+            ResolvedTokenKind::Index(text) => {
+                spans.push(Span::styled(
+                    text.clone(),
+                    apply_token_style(
+                        Style::default().fg(p.overlay0).add_modifier(Modifier::DIM),
+                        token.style,
+                    ),
                 ));
             }
             ResolvedTokenKind::StateText(text) => {
@@ -1245,6 +1259,9 @@ fn render_workspace_list(
     let scrollbar_rect = workspace_list_scrollbar_rect(app, area);
     let cards = &app.view.workspace_card_areas;
     let entries = workspace_list_entries(app);
+    // Every entry is a workspace, so the highest visible number is the entry
+    // count; padding to its digits keeps the icon and name columns fixed.
+    let index_width = entries.len().max(1).to_string().len();
 
     for card in cards {
         let i = card.ws_idx;
@@ -1322,11 +1339,19 @@ fn render_workspace_list(
             p.overlay0
         });
         let token_values = ws.metadata_tokens.values();
+        let visible_number = entries
+            .iter()
+            .position(|entry| {
+                matches!(entry, WorkspaceListEntry::Workspace { ws_idx, .. } if *ws_idx == i)
+            })
+            .map(|position| position + 1);
         let rows = tokens::space_rows(
             &app.sidebar_spaces,
             SpaceTokenContext {
                 workspace: &display_label,
                 branch: ws.branch().as_deref(),
+                visible_number,
+                index_width,
                 state_text: state_label(display_state, display_seen),
                 ahead_behind: ws.git_ahead_behind(),
                 tokens: &token_values,
@@ -1631,6 +1656,38 @@ mod tests {
                     row_text(buffer, row, width)
                 )
             })
+    }
+
+    #[test]
+    fn workspace_index_column_right_aligns_so_names_share_one_column() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = (0..10).map(|_| Workspace::test_new("alpha")).collect();
+        app.sidebar_spaces.rows = vec![vec![
+            crate::config::SpaceSidebarToken::Index,
+            crate::config::SpaceSidebarToken::StateIcon,
+            crate::config::SpaceSidebarToken::Workspace,
+        ]];
+        let area = Rect::new(0, 0, 24, 30);
+        app.view.sidebar_rect = area;
+        let (cards, _) = compute_workspace_list_areas(&app, area);
+        assert_eq!(cards.len(), 10);
+        app.view.workspace_card_areas = cards;
+
+        let mut terminal = Terminal::new(TestBackend::new(24, 30)).unwrap();
+        terminal
+            .draw(|frame| render_sidebar(&app, &TerminalRuntimeRegistry::new(), frame, area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let first = app.view.workspace_card_areas[0].rect.y;
+        let tenth = app.view.workspace_card_areas[9].rect.y;
+        assert!(row_text(buffer, first, area.width).contains(" 1 "));
+        assert!(row_text(buffer, tenth, area.width).contains("10 "));
+        assert_eq!(
+            find_symbol_x(buffer, first, area.width, "a"),
+            find_symbol_x(buffer, tenth, area.width, "a"),
+            "single- and double-digit rows must start the name on one column",
+        );
     }
 
     #[test]
