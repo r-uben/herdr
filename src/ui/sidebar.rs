@@ -240,6 +240,32 @@ fn row_wash_endpoint(p: &Palette, start: (u8, u8, u8)) -> Option<(u8, u8, u8)> {
     })
 }
 
+/// Leading-edge mark for the active workspace. A quarter block keeps the mark
+/// a thin rule rather than a filled column.
+const ACTIVE_EDGE_SYMBOL: &str = "\u{258e}";
+
+/// Columns reserved at the leading edge of every space row for state marks.
+///
+/// Kept blank on rows that carry no mark. Reserving the lane rather than
+/// indenting only the marked row is what stops the text jumping sideways as the
+/// active workspace changes.
+const SPACE_ROW_GUTTER: u16 = 1;
+
+/// Colour of the active workspace's leading edge mark.
+///
+/// Lightened off the accent rather than used raw: the mark sits on a wash of
+/// the same hue, where a solid accent cell reads as an uneven gradient instead
+/// of a deliberate mark. A lighter tint keeps it legible while staying quiet.
+fn active_edge_color(p: &Palette) -> Color {
+    match color_rgb(p.accent) {
+        Some(accent) => {
+            let (r, g, b) = lerp_rgb(accent, (255, 255, 255), 0.45);
+            Color::Rgb(r, g, b)
+        }
+        None => p.accent,
+    }
+}
+
 /// Per-column backgrounds for a highlighted workspace row: full strength at the
 /// left edge, fading out across `width`. Returns `None` when the wash cannot be
 /// interpolated, in which case the caller paints a flat fill as before.
@@ -1388,16 +1414,19 @@ fn render_workspace_list(
         let highlighted = selected || is_active || is_dragged;
         let (agg_state, agg_seen) = ws.aggregate_state(&app.terminals);
 
-        // The two states are marked in different kinds, not two shades of one.
-        // A wash carries the transient marks -- the keyboard cursor and the
-        // drag target -- while the workspace the user is actually in carries an
-        // accent bar down its left edge. Shades of a single tint collapse into
-        // each other under a translucent terminal; a bar does not. The two also
-        // compose rather than fight on the common row where they coincide.
+        // Every highlighted row gets a wash, but only the workspace the user is
+        // actually in also gets an accent bar down its leading column. The bar
+        // is what separates "where I am" from "where the cursor is": shades of
+        // a single tint collapse into each other under a translucent terminal,
+        // so the states differ by the presence of a mark rather than by how
+        // bright their wash happens to be. The active wash is the quieter of
+        // the two, since the bar already carries that state.
         let wash_bg = if selected {
             Some(p.surface0)
         } else if is_dragged {
             Some(p.surface1)
+        } else if is_active {
+            Some(p.surface_dim)
         } else {
             None
         };
@@ -1412,10 +1441,6 @@ fn render_workspace_list(
                     break;
                 }
                 for (offset, x) in (card.rect.x..card.rect.x + card.rect.width).enumerate() {
-                    if is_active && offset == 0 {
-                        buf[(x, y)].set_style(Style::default().bg(p.accent));
-                        continue;
-                    }
                     let Some(bg) = wash_bg else {
                         continue;
                     };
@@ -1537,12 +1562,33 @@ fn render_workspace_list(
                 p,
                 card.rect
                     .width
-                    .saturating_sub(prefix_width + trailing_width) as usize,
+                    .saturating_sub(SPACE_ROW_GUTTER + prefix_width + trailing_width)
+                    as usize,
             ));
             frame.render_widget(
                 Paragraph::new(Line::from(spans)),
-                Rect::new(card.rect.x, row_y + row_index as u16, card.rect.width, 1),
+                Rect::new(
+                    card.rect.x + SPACE_ROW_GUTTER,
+                    row_y + row_index as u16,
+                    card.rect.width.saturating_sub(SPACE_ROW_GUTTER),
+                    1,
+                ),
             );
+        }
+
+        // Drawn after the token rows: the rows render across the whole card,
+        // so an edge painted before them would be overwritten by their padding.
+        if is_active && card.rect.width >= SPACE_ROW_GUTTER {
+            let edge = active_edge_color(p);
+            let buf = frame.buffer_mut();
+            for y in row_y..row_y + row_height {
+                if y >= list_bottom {
+                    break;
+                }
+                let cell = &mut buf[(card.rect.x, y)];
+                cell.set_symbol(ACTIVE_EDGE_SYMBOL);
+                cell.set_fg(edge);
+            }
         }
 
         if let Some((_, collapsed)) = parent_group {
@@ -1995,17 +2041,21 @@ rows = [[{ token = "workspace", bold = false }, { token = "agent", dim = false }
         assert_eq!(active.fg, Some(app.palette.text));
         assert!(active.add_modifier.contains(Modifier::BOLD));
         assert!(!active.add_modifier.contains(Modifier::DIM));
-        // The active workspace is marked by the accent bar at its leading
-        // column, so the rest of the row keeps the host background.
-        assert_eq!(active.bg, Some(ratatui::style::Color::Reset));
+        // The active workspace carries both marks: a wash across the row and
+        // the accent bar at its leading column.
+        assert!(
+            matches!(active.bg, Some(ratatui::style::Color::Rgb(..))),
+            "the active row should be washed, got {:?}",
+            active.bg
+        );
         let bar_x = app.view.workspace_card_areas[0].rect.x;
-        assert_eq!(buffer[(bar_x, first_row)].style().bg, Some(app.palette.accent));
-        assert_eq!(
-            buffer[(bar_x, app.view.workspace_card_areas[1].rect.y)]
-                .style()
-                .bg,
-            Some(ratatui::style::Color::Reset),
-            "only the active workspace carries the bar"
+        let bar = &buffer[(bar_x, first_row)];
+        assert_eq!(bar.symbol(), ACTIVE_EDGE_SYMBOL);
+        assert_eq!(bar.style().fg, Some(active_edge_color(&app.palette)));
+        assert_ne!(
+            buffer[(bar_x, app.view.workspace_card_areas[1].rect.y)].symbol(),
+            ACTIVE_EDGE_SYMBOL,
+            "only the active workspace carries the edge mark"
         );
 
         let inactive = buffer[(find_symbol_x(buffer, second_row, 25, "t"), second_row)].style();
@@ -2972,8 +3022,14 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
         let parent_name_x = find_symbol_x(buffer, cards[0].rect.y, cards[0].rect.width, "m");
         let plain_name_x = find_symbol_x(buffer, cards[3].rect.y, cards[3].rect.width, "n");
         assert_eq!(parent_name_x, plain_name_x);
-        assert_eq!(buffer[(cards[1].rect.x + 3, cards[1].rect.y)].symbol(), "├");
-        assert_eq!(buffer[(cards[2].rect.x + 3, cards[2].rect.y)].symbol(), "└");
+        assert_eq!(
+            buffer[(cards[1].rect.x + SPACE_ROW_GUTTER + 3, cards[1].rect.y)].symbol(),
+            "├"
+        );
+        assert_eq!(
+            buffer[(cards[2].rect.x + SPACE_ROW_GUTTER + 3, cards[2].rect.y)].symbol(),
+            "└"
+        );
         assert_eq!(
             buffer[(cards[0].rect.x + cards[0].rect.width - 1, cards[0].rect.y)].symbol(),
             "▾"
@@ -3010,7 +3066,7 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
 
         let child = app.view.workspace_card_areas[1];
         assert_eq!(
-            terminal.backend().buffer()[(child.rect.x + 3, child.rect.y)].symbol(),
+            terminal.backend().buffer()[(child.rect.x + SPACE_ROW_GUTTER + 3, child.rect.y)].symbol(),
             "├"
         );
     }
