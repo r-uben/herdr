@@ -346,7 +346,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # status_indicators = "dots"
 
 # Expanded agent rows. Built-ins are state_icon, state_text, workspace, tab, pane, agent,
-# terminal_title, and terminal_title_stripped.
+# agent_kind, terminal_title, and terminal_title_stripped.
+# agent shows a custom agent name when one is set, agent_kind always shows the
+# detected kind, so ["agent", "agent_kind"] renders both for named panes.
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false }.
 # Omitted style fields preserve the contextual default.

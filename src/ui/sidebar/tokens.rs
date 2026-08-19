@@ -45,6 +45,13 @@ pub(super) fn agent_rows(
         .rows_for_agent(entry.agent)
         .iter()
         .filter_map(|row| {
+            // `agent` already falls back to the detected kind when the pane has
+            // no custom name, so a row carrying both tokens would repeat itself
+            // for unnamed panes. Drop `agent_kind` in exactly that case.
+            let kind_is_redundant = row
+                .iter()
+                .any(|configured| matches!(configured.parts().0, AgentSidebarToken::Agent))
+                && entry.agent_kind_label == entry.agent_label;
             let resolved = row
                 .iter()
                 .filter_map(|configured| {
@@ -65,6 +72,10 @@ pub(super) fn agent_rows(
                         }
                         AgentSidebarToken::Agent => {
                             entry.agent_label.clone().map(ResolvedTokenKind::Agent)
+                        }
+                        AgentSidebarToken::AgentKind if kind_is_redundant => None,
+                        AgentSidebarToken::AgentKind => {
+                            entry.agent_kind_label.clone().map(ResolvedTokenKind::Agent)
                         }
                         AgentSidebarToken::TerminalTitle => entry
                             .terminal_title
@@ -218,6 +229,64 @@ mod tests {
             rows[1],
             vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent(
                 "pi".into()
+            ))]
+        );
+    }
+
+    #[test]
+    fn agent_kind_token_disambiguates_a_custom_agent_name() {
+        let mut entry = entry();
+        entry.agent_label = Some("glyph-gemini".into());
+        entry.agent_kind_label = Some("agy".into());
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![AgentSidebarToken::Agent, AgentSidebarToken::AgentKind]],
+            ..Default::default()
+        };
+
+        let rows = agent_rows(&config, &entry, "working");
+
+        assert_eq!(
+            rows[0],
+            vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("glyph-gemini".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("agy".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_kind_token_is_dropped_when_it_repeats_the_agent_token() {
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![AgentSidebarToken::Agent, AgentSidebarToken::AgentKind]],
+            ..Default::default()
+        };
+
+        let rows = agent_rows(&config, &entry(), "working");
+
+        assert_eq!(
+            rows[0],
+            vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent(
+                "pi".into()
+            ))]
+        );
+    }
+
+    #[test]
+    fn agent_kind_token_stands_alone_without_the_agent_token() {
+        let mut entry = entry();
+        entry.agent_label = Some("glyph-gemini".into());
+        entry.agent_kind_label = Some("agy".into());
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![AgentSidebarToken::AgentKind]],
+            ..Default::default()
+        };
+
+        let rows = agent_rows(&config, &entry, "working");
+
+        assert_eq!(
+            rows[0],
+            vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent(
+                "agy".into()
             ))]
         );
     }

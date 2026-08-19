@@ -328,6 +328,7 @@ Agent rows accept these built-in tokens:
 - `tab` — tab name when available.
 - `pane` — pane name when available.
 - `agent` — detected or reported agent display name.
+- `agent_kind` — detected agent kind, such as `claude` or `codex`, so a pane with a custom agent name can still show what it is running. Dropped when the same row already carries `agent` and the pane has no custom name, since `agent` falls back to the kind.
 - `terminal_title` — latest OSC 0/2 terminal title after safety normalization.
 - `terminal_title_stripped` — the terminal title with one recognized leading activity or spinner glyph and its following whitespace removed.
 - `$name` — custom pane metadata named `name`.
