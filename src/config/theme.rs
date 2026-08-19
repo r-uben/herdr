@@ -106,6 +106,7 @@ pub struct CustomThemeColors {
     pub pane_border: Option<String>,
     pub pane_border_focused: Option<String>,
     pub selection_bg: Option<String>,
+    pub active_row_bg: Option<String>,
     pub surface0: Option<String>,
     pub surface1: Option<String>,
     pub surface_dim: Option<String>,

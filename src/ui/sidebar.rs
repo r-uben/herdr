@@ -901,14 +901,14 @@ pub(super) fn render_sidebar_collapsed(app: &AppState, frame: &mut Frame, area: 
         let row_style = if is_selected {
             Style::default().bg(p.surface0)
         } else if is_active {
-            Style::default().bg(p.surface_dim)
+            Style::default().bg(p.active_row_background())
         } else {
             Style::default()
         };
         let num_style = if is_selected {
             Style::default().fg(p.overlay1).bg(p.surface0)
         } else if is_active {
-            Style::default().fg(p.text).bg(p.surface_dim)
+            Style::default().fg(p.text).bg(p.active_row_background())
         } else {
             Style::default().fg(p.overlay0)
         };
@@ -957,7 +957,7 @@ pub(super) fn render_sidebar_collapsed(app: &AppState, frame: &mut Frame, area: 
             let position = detail_idx + 1;
             let is_active = app.is_active_pane(detail.ws_idx, detail.tab_idx, detail.pane_id);
             let position_style = if is_active {
-                Style::default().fg(p.text).bg(p.surface_dim)
+                Style::default().fg(p.text).bg(p.active_row_background())
             } else {
                 Style::default().fg(p.overlay0)
             };
@@ -972,7 +972,7 @@ pub(super) fn render_sidebar_collapsed(app: &AppState, frame: &mut Frame, area: 
             if is_active {
                 let buf = frame.buffer_mut();
                 for x in detail_content_area.x..detail_content_area.x + detail_content_area.width {
-                    buf[(x, y)].set_style(Style::default().bg(p.surface_dim));
+                    buf[(x, y)].set_style(Style::default().bg(p.active_row_background()));
                 }
             }
 
@@ -1426,7 +1426,7 @@ fn render_workspace_list(
         } else if is_dragged {
             Some(p.surface1)
         } else if is_active {
-            Some(p.surface_dim)
+            Some(p.active_row_background())
         } else {
             None
         };
@@ -1696,14 +1696,14 @@ fn render_agent_detail(
         // paragraph style fills the whole area flat and would erase the fade.
         let row_bottom = (row_y + height).min(body_bottom);
         if is_active {
-            let wash = row_wash_columns(p, p.surface_dim, body.width);
+            let wash = row_wash_columns(p, p.active_row_background(), body.width);
             let buf = frame.buffer_mut();
             for y in row_y..row_bottom {
                 for (offset, x) in (body.x..body.x + body.width).enumerate() {
                     let cell_bg = wash
                         .as_ref()
                         .and_then(|columns| columns.get(offset).copied())
-                        .unwrap_or(p.surface_dim);
+                        .unwrap_or(p.active_row_background());
                     buf[(x, y)].set_style(Style::default().bg(cell_bg));
                 }
             }
@@ -1788,8 +1788,13 @@ pub(crate) fn expanded_sidebar_toggle_rect(area: Rect) -> Rect {
     if area.width <= 1 || area.height == 0 {
         return Rect::default();
     }
+    // The divider owns the last column and the toggle is a chevron, which
+    // reads as one smeared mark when it sits flush against a vertical rule.
+    // Keep a blank column between them, but not at the cost of hiding the
+    // control on a sidebar too narrow to afford it.
+    let gap = if area.width >= 3 { 1 } else { 0 };
     Rect::new(
-        area.x + area.width.saturating_sub(2),
+        area.x + area.width.saturating_sub(2 + gap),
         area.y + area.height.saturating_sub(1),
         1,
         1,
@@ -2487,12 +2492,23 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
     }
 
     #[test]
-    fn expanded_sidebar_toggle_sits_inside_sidebar_content() {
+    fn expanded_sidebar_toggle_clears_the_divider_column() {
         let area = Rect::new(0, 0, 26, 20);
+        let divider_x = area.x + area.width - 1;
         let toggle = expanded_sidebar_toggle_rect(area);
 
-        assert_eq!(toggle.x, area.x + area.width - 2);
         assert_eq!(toggle.y, area.y + area.height - 1);
+        assert!(toggle.x < divider_x, "the toggle must stay off the divider");
+        assert_eq!(
+            divider_x - toggle.x,
+            2,
+            "one blank column between the chevron and the divider"
+        );
+
+        // A sidebar too narrow to afford the gap keeps the control rather than
+        // dropping it: a cramped affordance beats a missing one.
+        let narrow = Rect::new(0, 0, 2, 3);
+        assert_eq!(expanded_sidebar_toggle_rect(narrow).x, area.x);
     }
 
     #[test]
