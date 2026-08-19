@@ -2,7 +2,7 @@ mod tokens;
 
 use ratatui::{
     layout::{Alignment, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
     Frame,
@@ -195,6 +195,74 @@ pub(super) fn agent_panel_status_key(state: AgentState, seen: bool) -> &'static 
         (AgentState::Blocked, _) => "blocked",
         (AgentState::Unknown, _) => "unknown",
     }
+}
+
+/// Splits a color into RGB components, or `None` when it carries no concrete
+/// value (`Color::Reset` and the ANSI 16 defer to the host terminal).
+fn color_rgb(color: Color) -> Option<(u8, u8, u8)> {
+    match color {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        _ => None,
+    }
+}
+
+/// Relative luminance, used only to tell a light theme from a dark one.
+fn luma((r, g, b): (u8, u8, u8)) -> f32 {
+    0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+}
+
+fn lerp_rgb(from: (u8, u8, u8), to: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
+}
+
+/// Picks the color a row wash fades into.
+///
+/// A concrete sidebar or panel background is the honest target. When both defer
+/// to the host terminal there is no RGB to interpolate toward, so collapse the
+/// wash toward the theme's own extreme instead: nearly black under a light-text
+/// (dark) theme, nearly white under a dark-text (light) one. That lands close
+/// enough to the real backdrop that the tail reads as a fade rather than a
+/// hard edge, without Herdr pretending to know the terminal's background.
+fn row_wash_endpoint(p: &Palette, start: (u8, u8, u8)) -> Option<(u8, u8, u8)> {
+    if let Some(backdrop) = color_rgb(p.sidebar_bg).or_else(|| color_rgb(p.panel_bg)) {
+        return Some(backdrop);
+    }
+    // Without a concrete backdrop the theme's text color is the only signal for
+    // which way "away from the wash" points. An abstract text color leaves us
+    // nothing to reason from, so the caller falls back to a flat fill.
+    let text = color_rgb(p.text)?;
+    Some(if luma(text) > 128.0 {
+        lerp_rgb(start, (0, 0, 0), 0.88)
+    } else {
+        lerp_rgb(start, (255, 255, 255), 0.88)
+    })
+}
+
+/// Per-column backgrounds for a highlighted workspace row: full strength at the
+/// left edge, fading out across `width`. Returns `None` when the wash cannot be
+/// interpolated, in which case the caller paints a flat fill as before.
+///
+/// The curve is deliberately not linear. Holding the wash near full strength
+/// through the opening columns keeps the state legible where the number and
+/// name sit, and spends the fade on the emptier right-hand side.
+fn row_wash_columns(p: &Palette, bg: Color, width: u16) -> Option<Vec<Color>> {
+    let start = color_rgb(bg)?;
+    let end = row_wash_endpoint(p, start)?;
+    if width == 0 {
+        return Some(Vec::new());
+    }
+    let span = f32::from(width.saturating_sub(1)).max(1.0);
+    Some(
+        (0..width)
+            .map(|x| {
+                let t = (f32::from(x) / span).powf(1.6);
+                let (r, g, b) = lerp_rgb(start, end, t);
+                Color::Rgb(r, g, b)
+            })
+            .collect(),
+    )
 }
 
 fn workspace_row_height(app: &AppState, ws: &crate::workspace::Workspace, indented: bool) -> u16 {
@@ -1328,13 +1396,21 @@ fn render_workspace_list(
             } else {
                 p.surface_dim
             };
+            // Computed once per row, then reused for every line of it: this
+            // loop is per-workspace per-render, so the wash must not allocate
+            // per cell.
+            let wash = row_wash_columns(p, bg, card.rect.width);
             let buf = frame.buffer_mut();
             for y in row_y..row_y + row_height {
                 if y >= list_bottom {
                     break;
                 }
-                for x in card.rect.x..card.rect.x + card.rect.width {
-                    buf[(x, y)].set_style(Style::default().bg(bg));
+                for (offset, x) in (card.rect.x..card.rect.x + card.rect.width).enumerate() {
+                    let cell_bg = wash
+                        .as_ref()
+                        .and_then(|columns| columns.get(offset).copied())
+                        .unwrap_or(bg);
+                    buf[(x, y)].set_style(Style::default().bg(cell_bg));
                 }
             }
         }
@@ -1948,16 +2024,70 @@ rows = [[{ token = "$hype", fg = "#abcdef", bold = true, dim = false }, "workspa
         let i = buffer[(find_symbol_x(buffer, row, 25, "I"), row)].style();
         let separator = buffer[(find_symbol_x(buffer, row, 25, "·"), row)].style();
 
+        // The active row is washed with a gradient, so a cell partway across it
+        // carries a blended background rather than the flat token color. This
+        // test is about occurrence foreground and separator styling; it only
+        // needs the row to be painted at all.
         for style in [h, i] {
             assert_eq!(style.fg, Some(ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)));
             assert!(style.add_modifier.contains(Modifier::BOLD));
             assert!(!style.add_modifier.contains(Modifier::DIM));
-            assert_eq!(style.bg, Some(app.palette.surface_dim));
+            assert!(matches!(style.bg, Some(Color::Rgb(..))));
         }
         assert_eq!(separator.fg, Some(app.palette.overlay0));
         assert!(separator.add_modifier.contains(Modifier::DIM));
         assert!(!separator.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(separator.bg, Some(app.palette.surface_dim));
+        assert!(matches!(separator.bg, Some(Color::Rgb(..))));
+    }
+
+    #[test]
+    fn active_space_row_fades_from_full_wash_to_the_backdrop() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("one")];
+        app.active = Some(0);
+        app.mode = Mode::Terminal;
+
+        let area = Rect::new(0, 0, 26, 20);
+        app.view.workspace_card_areas = compute_workspace_card_areas(&app, area);
+        let card = app.view.workspace_card_areas[0].rect;
+        let mut terminal = Terminal::new(TestBackend::new(26, 20)).unwrap();
+        terminal
+            .draw(|frame| render_sidebar(&app, &TerminalRuntimeRegistry::new(), frame, area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let channels: Vec<(u8, u8, u8)> = (card.x..card.x + card.width)
+            .map(|x| match buffer[(x, card.y)].style().bg {
+                Some(Color::Rgb(r, g, b)) => (r, g, b),
+                other => panic!("column {x} left unpainted: {other:?}"),
+            })
+            .collect();
+
+        // The wash starts at full strength so the state reads where the number
+        // and name sit, and lands on the panel backdrop by the right edge.
+        let Some(Color::Rgb(dr, dg, db)) = Some(app.palette.surface_dim) else {
+            panic!("default theme should carry an RGB surface_dim");
+        };
+        assert_eq!(channels.first().copied(), Some((dr, dg, db)));
+        let Color::Rgb(pr, pg, pb) = app.palette.panel_bg else {
+            panic!("default theme should carry an RGB panel_bg");
+        };
+        assert_eq!(channels.last().copied(), Some((pr, pg, pb)));
+
+        // Monotonic: no column may brighten back toward the wash. Compared on
+        // distance from the endpoint so the assertion holds whichever direction
+        // each channel travels.
+        let distance = |(r, g, b): (u8, u8, u8)| {
+            u32::from(r.abs_diff(pr)) + u32::from(g.abs_diff(pg)) + u32::from(b.abs_diff(pb))
+        };
+        for pair in channels.windows(2) {
+            assert!(
+                distance(pair[1]) <= distance(pair[0]),
+                "wash brightens again: {:?} -> {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
     }
 
     #[test]
