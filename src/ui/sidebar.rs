@@ -1388,24 +1388,37 @@ fn render_workspace_list(
         let highlighted = selected || is_active || is_dragged;
         let (agg_state, agg_seen) = ws.aggregate_state(&app.terminals);
 
+        // The two states are marked in different kinds, not two shades of one.
+        // A wash carries the transient marks -- the keyboard cursor and the
+        // drag target -- while the workspace the user is actually in carries an
+        // accent bar down its left edge. Shades of a single tint collapse into
+        // each other under a translucent terminal; a bar does not. The two also
+        // compose rather than fight on the common row where they coincide.
+        let wash_bg = if selected {
+            Some(p.surface0)
+        } else if is_dragged {
+            Some(p.surface1)
+        } else {
+            None
+        };
         if highlighted {
-            let bg = if selected {
-                p.surface0
-            } else if is_dragged {
-                p.surface1
-            } else {
-                p.surface_dim
-            };
             // Computed once per row, then reused for every line of it: this
             // loop is per-workspace per-render, so the wash must not allocate
             // per cell.
-            let wash = row_wash_columns(p, bg, card.rect.width);
+            let wash = wash_bg.and_then(|bg| row_wash_columns(p, bg, card.rect.width));
             let buf = frame.buffer_mut();
             for y in row_y..row_y + row_height {
                 if y >= list_bottom {
                     break;
                 }
                 for (offset, x) in (card.rect.x..card.rect.x + card.rect.width).enumerate() {
+                    if is_active && offset == 0 {
+                        buf[(x, y)].set_style(Style::default().bg(p.accent));
+                        continue;
+                    }
+                    let Some(bg) = wash_bg else {
+                        continue;
+                    };
                     let cell_bg = wash
                         .as_ref()
                         .and_then(|columns| columns.get(offset).copied())
@@ -1982,7 +1995,18 @@ rows = [[{ token = "workspace", bold = false }, { token = "agent", dim = false }
         assert_eq!(active.fg, Some(app.palette.text));
         assert!(active.add_modifier.contains(Modifier::BOLD));
         assert!(!active.add_modifier.contains(Modifier::DIM));
-        assert_eq!(active.bg, Some(app.palette.surface_dim));
+        // The active workspace is marked by the accent bar at its leading
+        // column, so the rest of the row keeps the host background.
+        assert_eq!(active.bg, Some(ratatui::style::Color::Reset));
+        let bar_x = app.view.workspace_card_areas[0].rect.x;
+        assert_eq!(buffer[(bar_x, first_row)].style().bg, Some(app.palette.accent));
+        assert_eq!(
+            buffer[(bar_x, app.view.workspace_card_areas[1].rect.y)]
+                .style()
+                .bg,
+            Some(ratatui::style::Color::Reset),
+            "only the active workspace carries the bar"
+        );
 
         let inactive = buffer[(find_symbol_x(buffer, second_row, 25, "t"), second_row)].style();
         assert_eq!(inactive.fg, Some(app.palette.subtext0));
@@ -2024,28 +2048,26 @@ rows = [[{ token = "$hype", fg = "#abcdef", bold = true, dim = false }, "workspa
         let i = buffer[(find_symbol_x(buffer, row, 25, "I"), row)].style();
         let separator = buffer[(find_symbol_x(buffer, row, 25, "·"), row)].style();
 
-        // The active row is washed with a gradient, so a cell partway across it
-        // carries a blended background rather than the flat token color. This
-        // test is about occurrence foreground and separator styling; it only
-        // needs the row to be painted at all.
+        // This test is about occurrence foreground and separator styling. The
+        // active row carries only its leading accent bar, so cells further
+        // along keep the host background.
         for style in [h, i] {
             assert_eq!(style.fg, Some(ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)));
             assert!(style.add_modifier.contains(Modifier::BOLD));
             assert!(!style.add_modifier.contains(Modifier::DIM));
-            assert!(matches!(style.bg, Some(Color::Rgb(..))));
         }
         assert_eq!(separator.fg, Some(app.palette.overlay0));
         assert!(separator.add_modifier.contains(Modifier::DIM));
         assert!(!separator.add_modifier.contains(Modifier::BOLD));
-        assert!(matches!(separator.bg, Some(Color::Rgb(..))));
     }
 
     #[test]
-    fn active_space_row_fades_from_full_wash_to_the_backdrop() {
+    fn selected_space_row_fades_from_full_wash_to_the_backdrop() {
         let mut app = crate::app::state::AppState::test_new();
         app.workspaces = vec![Workspace::test_new("one")];
-        app.active = Some(0);
-        app.mode = Mode::Terminal;
+        app.active = None;
+        app.selected = 0;
+        app.mode = Mode::Navigate;
 
         let area = Rect::new(0, 0, 26, 20);
         app.view.workspace_card_areas = compute_workspace_card_areas(&app, area);
@@ -2065,8 +2087,8 @@ rows = [[{ token = "$hype", fg = "#abcdef", bold = true, dim = false }, "workspa
 
         // The wash starts at full strength so the state reads where the number
         // and name sit, and lands on the panel backdrop by the right edge.
-        let Some(Color::Rgb(dr, dg, db)) = Some(app.palette.surface_dim) else {
-            panic!("default theme should carry an RGB surface_dim");
+        let Color::Rgb(dr, dg, db) = app.palette.surface0 else {
+            panic!("default theme should carry an RGB surface0");
         };
         assert_eq!(channels.first().copied(), Some((dr, dg, db)));
         let Color::Rgb(pr, pg, pb) = app.palette.panel_bg else {
