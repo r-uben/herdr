@@ -57,7 +57,9 @@ fn sidebar_section_heights(total_h: u16, split_ratio: f32) -> (u16, u16) {
 }
 
 pub(crate) fn expanded_sidebar_sections(area: Rect, split_ratio: f32) -> (Rect, Rect) {
-    let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
+    // Reserve 2 columns: one for the │ divider, one as a gutter so right-aligned
+    // labels ("priority", "+ new") do not sit flush against the rule.
+    let content = Rect::new(area.x, area.y, area.width.saturating_sub(2), area.height);
     if content.width == 0 || content.height == 0 {
         return (Rect::default(), Rect::default());
     }
@@ -69,7 +71,9 @@ pub(crate) fn expanded_sidebar_sections(area: Rect, split_ratio: f32) -> (Rect, 
 }
 
 pub(crate) fn sidebar_section_divider_rect(area: Rect, split_ratio: f32) -> Rect {
-    let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
+    // Reserve 2 columns: one for the │ divider, one as a gutter so right-aligned
+    // labels ("priority", "+ new") do not sit flush against the rule.
+    let content = Rect::new(area.x, area.y, area.width.saturating_sub(2), area.height);
     if content.width == 0 || content.height < 6 {
         return Rect::default();
     }
@@ -730,6 +734,9 @@ pub(crate) fn workspace_group_chevron_rect(card: &crate::app::state::WorkspaceCa
 
 /// Auto-scale sidebar width based on workspace identity + agent summary.
 pub(crate) fn collapsed_sidebar_sections(area: Rect) -> (Rect, Option<u16>, Rect) {
+    // Only the │ divider is reserved here. The collapsed strip centers its
+    // glyphs and has no right-aligned labels, so the expanded sections' extra
+    // gutter column would just squeeze out the status icon.
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
     if content.width == 0 || content.height == 0 {
         return (Rect::default(), None, Rect::default());
@@ -2695,8 +2702,8 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
     fn expanded_sidebar_sections_handle_tiny_heights() {
         let (ws_area, detail_area) = expanded_sidebar_sections(Rect::new(0, 0, 20, 5), 0.9);
 
-        assert_eq!(ws_area, Rect::new(0, 0, 19, 3));
-        assert_eq!(detail_area, Rect::new(0, 3, 19, 2));
+        assert_eq!(ws_area, Rect::new(0, 0, 18, 3));
+        assert_eq!(detail_area, Rect::new(0, 3, 18, 2));
     }
 
     #[test]
