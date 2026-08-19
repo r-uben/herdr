@@ -302,9 +302,13 @@ mod tests {
         assert!(!app.view.split_borders.is_empty());
         assert!(frame.cursor.is_some());
         assert_eq!(frame.hyperlinks, vec![uri.to_owned()]);
+        // Re-baselined when space rows gained a reserved leading gutter for
+        // state marks: every sidebar row shifted one column right. The layout
+        // assertions above are unchanged, which is what pins the shift to the
+        // gutter rather than to a structural regression.
         assert_eq!(
             frame_digest(&frame),
-            "19ad1e25b7bdb27d8bee937f6e1de2faf47e3fd971eb0e1b72b313a711ef9866"
+            "e600ead27597a22bf696bc79f7b237198433be1ee1fef09ff3de801306b7aedb"
         );
     }
 

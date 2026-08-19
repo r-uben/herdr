@@ -1104,9 +1104,12 @@ mod tests {
         let line1 = buffer_row_text(buffer, card, card.y);
         let line2 = buffer_row_text(buffer, card, card.y + 1);
 
-        assert!(line1.starts_with(" · one"));
+        // Every space row reserves a leading lane for state marks, so the row
+        // text begins one column in.
+        let gutter = " ".repeat(usize::from(sidebar::SIDEBAR_ROW_GUTTER));
+        assert!(line1.starts_with(&format!("{gutter} · one")));
         assert!(!line1.contains("1 one"));
-        assert_eq!(line2, "   main");
+        assert_eq!(line2, format!("{gutter}   main"));
 
         std::fs::remove_dir_all(repo).ok();
     }

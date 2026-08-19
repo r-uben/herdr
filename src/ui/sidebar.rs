@@ -244,12 +244,12 @@ fn row_wash_endpoint(p: &Palette, start: (u8, u8, u8)) -> Option<(u8, u8, u8)> {
 /// a thin rule rather than a filled column.
 const ACTIVE_EDGE_SYMBOL: &str = "\u{258e}";
 
-/// Columns reserved at the leading edge of every space row for state marks.
+/// Columns reserved at the leading edge of every sidebar row for state marks.
 ///
 /// Kept blank on rows that carry no mark. Reserving the lane rather than
 /// indenting only the marked row is what stops the text jumping sideways as the
-/// active workspace changes.
-const SPACE_ROW_GUTTER: u16 = 1;
+/// active workspace or agent changes.
+pub(crate) const SIDEBAR_ROW_GUTTER: u16 = 1;
 
 /// Colour of the active workspace's leading edge mark.
 ///
@@ -1562,15 +1562,15 @@ fn render_workspace_list(
                 p,
                 card.rect
                     .width
-                    .saturating_sub(SPACE_ROW_GUTTER + prefix_width + trailing_width)
+                    .saturating_sub(SIDEBAR_ROW_GUTTER + prefix_width + trailing_width)
                     as usize,
             ));
             frame.render_widget(
                 Paragraph::new(Line::from(spans)),
                 Rect::new(
-                    card.rect.x + SPACE_ROW_GUTTER,
+                    card.rect.x + SIDEBAR_ROW_GUTTER,
                     row_y + row_index as u16,
-                    card.rect.width.saturating_sub(SPACE_ROW_GUTTER),
+                    card.rect.width.saturating_sub(SIDEBAR_ROW_GUTTER),
                     1,
                 ),
             );
@@ -1578,7 +1578,7 @@ fn render_workspace_list(
 
         // Drawn after the token rows: the rows render across the whole card,
         // so an edge painted before them would be overwritten by their padding.
-        if is_active && card.rect.width >= SPACE_ROW_GUTTER {
+        if is_active && card.rect.width >= SIDEBAR_ROW_GUTTER {
             let edge = active_edge_color(p);
             let buf = frame.buffer_mut();
             for y in row_y..row_y + row_height {
@@ -1690,11 +1690,24 @@ fn render_agent_detail(
         }
 
         let is_active = app.is_active_pane(detail.ws_idx, detail.tab_idx, detail.pane_id);
-        let row_style = if is_active {
-            Style::default().bg(p.surface_dim)
-        } else {
-            Style::default()
-        };
+        // Agent rows carry the same marks as space rows: a wash that fades out
+        // across the row, and an accent edge in the reserved gutter. The wash is
+        // painted into the buffer rather than set on the paragraph, because a
+        // paragraph style fills the whole area flat and would erase the fade.
+        let row_bottom = (row_y + height).min(body_bottom);
+        if is_active {
+            let wash = row_wash_columns(p, p.surface_dim, body.width);
+            let buf = frame.buffer_mut();
+            for y in row_y..row_bottom {
+                for (offset, x) in (body.x..body.x + body.width).enumerate() {
+                    let cell_bg = wash
+                        .as_ref()
+                        .and_then(|columns| columns.get(offset).copied())
+                        .unwrap_or(p.surface_dim);
+                    buf[(x, y)].set_style(Style::default().bg(cell_bg));
+                }
+            }
+        }
         let name_style = if is_active {
             Style::default().fg(p.text).add_modifier(Modifier::BOLD)
         } else {
@@ -1725,12 +1738,30 @@ fn render_agent_detail(
                 agent_style,
                 p,
                 body.width
-                    .saturating_sub(if row_index == 0 { 1 } else { 3 }) as usize,
+                    .saturating_sub(SIDEBAR_ROW_GUTTER + if row_index == 0 { 1 } else { 3 })
+                    as usize,
             ));
             frame.render_widget(
-                Paragraph::new(Line::from(spans)).style(row_style),
-                Rect::new(body.x, row_y + row_index as u16, body.width, 1),
+                Paragraph::new(Line::from(spans)),
+                Rect::new(
+                    body.x + SIDEBAR_ROW_GUTTER,
+                    row_y + row_index as u16,
+                    body.width.saturating_sub(SIDEBAR_ROW_GUTTER),
+                    1,
+                ),
             );
+        }
+
+        // Drawn after the rows for the same reason as the space list: the rows
+        // render across the gutter and would paint over the mark.
+        if is_active && body.width >= SIDEBAR_ROW_GUTTER {
+            let edge = active_edge_color(p);
+            let buf = frame.buffer_mut();
+            for y in row_y..row_bottom {
+                let cell = &mut buf[(body.x, y)];
+                cell.set_symbol(ACTIVE_EDGE_SYMBOL);
+                cell.set_fg(edge);
+            }
         }
         row_y = row_y
             .saturating_add(height)
@@ -1964,7 +1995,9 @@ mod tests {
         let first = row_text(buffer, body.y, 25);
         let second = row_text(buffer, body.y + 1, 25);
         assert!(first.contains("one"));
-        assert_eq!(second, "   pi");
+        // This agent is the active one, so its gutter carries the edge mark;
+        // the row's own indent follows it.
+        assert_eq!(second, format!("{ACTIVE_EDGE_SYMBOL}   pi"));
         assert!(!first.contains("working"));
         assert!(!second.contains("working"));
 
@@ -1973,14 +2006,16 @@ mod tests {
         assert_eq!(workspace_style.fg, Some(app.palette.text));
         assert!(workspace_style.add_modifier.contains(Modifier::BOLD));
         assert!(!workspace_style.add_modifier.contains(Modifier::DIM));
-        assert_eq!(workspace_style.bg, Some(app.palette.surface_dim));
+        // The active row is washed with a gradient, so a cell partway across it
+        // carries a blended background rather than the flat token color.
+        assert!(matches!(workspace_style.bg, Some(Color::Rgb(..))));
 
         let agent_x = find_symbol_x(buffer, body.y + 1, body.width, "p");
         let agent_style = buffer[(agent_x, body.y + 1)].style();
         assert_eq!(agent_style.fg, Some(app.palette.overlay0));
         assert!(agent_style.add_modifier.contains(Modifier::DIM));
         assert!(!agent_style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(agent_style.bg, Some(app.palette.surface_dim));
+        assert!(matches!(agent_style.bg, Some(Color::Rgb(..))));
     }
 
     #[test]
@@ -2225,8 +2260,12 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
 
         assert_eq!(metrics.viewport_rows, 2);
         assert_eq!(metrics.max_offset_from_bottom, 0);
-        assert_eq!(row_text(buffer, body.y, body.width), " pi");
-        assert_eq!(row_text(buffer, body.y + 1, body.width), " claude");
+        let gutter = " ".repeat(usize::from(SIDEBAR_ROW_GUTTER));
+        assert_eq!(row_text(buffer, body.y, body.width), format!("{gutter} pi"));
+        assert_eq!(
+            row_text(buffer, body.y + 1, body.width),
+            format!("{gutter} claude")
+        );
     }
 
     #[test]
@@ -3023,11 +3062,11 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
         let plain_name_x = find_symbol_x(buffer, cards[3].rect.y, cards[3].rect.width, "n");
         assert_eq!(parent_name_x, plain_name_x);
         assert_eq!(
-            buffer[(cards[1].rect.x + SPACE_ROW_GUTTER + 3, cards[1].rect.y)].symbol(),
+            buffer[(cards[1].rect.x + SIDEBAR_ROW_GUTTER + 3, cards[1].rect.y)].symbol(),
             "├"
         );
         assert_eq!(
-            buffer[(cards[2].rect.x + SPACE_ROW_GUTTER + 3, cards[2].rect.y)].symbol(),
+            buffer[(cards[2].rect.x + SIDEBAR_ROW_GUTTER + 3, cards[2].rect.y)].symbol(),
             "└"
         );
         assert_eq!(
@@ -3066,7 +3105,7 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
 
         let child = app.view.workspace_card_areas[1];
         assert_eq!(
-            terminal.backend().buffer()[(child.rect.x + SPACE_ROW_GUTTER + 3, child.rect.y)].symbol(),
+            terminal.backend().buffer()[(child.rect.x + SIDEBAR_ROW_GUTTER + 3, child.rect.y)].symbol(),
             "├"
         );
     }
