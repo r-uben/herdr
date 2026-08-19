@@ -1137,6 +1137,13 @@ fn automatic_selection_style(
 }
 
 fn automatic_selection_bg(p: &Palette, host_theme: crate::terminal_theme::TerminalTheme) -> Color {
+    // An explicit theme token wins outright. The derivation below is a neutral
+    // lightening of the host background, which reads as colourless -- and a
+    // colourless tint takes on whatever sits behind a translucent terminal
+    // rather than staying neutral. Themes that care must be able to say so.
+    if let Some(explicit) = p.selection_bg {
+        return explicit;
+    }
     let Some(background) = host_theme.background.map(terminal_theme_to_rgb) else {
         return selection_palette_background(p);
     };
@@ -2150,6 +2157,28 @@ mod tests {
         assert_eq!(info.rect, area);
         assert_eq!(info.scrollbar_rect, None);
         assert_eq!(info.inner_rect, area);
+    }
+
+    #[test]
+    fn explicit_selection_bg_overrides_the_derived_neutral() {
+        let host_theme = crate::terminal_theme::TerminalTheme {
+            background: Some(crate::terminal_theme::RgbColor { r: 24, g: 22, b: 22 }),
+            ..Default::default()
+        };
+        let mut palette = Palette::catppuccin();
+
+        // Derived: a neutral lightening of the host background, which is what
+        // disappears into the desktop behind a translucent terminal.
+        let derived = automatic_selection_bg(&palette, host_theme);
+        assert!(matches!(derived, Color::Rgb(..)));
+
+        palette.selection_bg = Some(Color::Rgb(0x4a, 0x36, 0x10));
+        assert_eq!(
+            automatic_selection_bg(&palette, host_theme),
+            Color::Rgb(0x4a, 0x36, 0x10),
+            "an explicit token must win over the derivation"
+        );
+        assert_ne!(automatic_selection_bg(&palette, host_theme), derived);
     }
 
     #[test]
