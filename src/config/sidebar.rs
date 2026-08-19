@@ -397,12 +397,12 @@ impl Default for AgentsSidebarConfig {
     fn default() -> Self {
         Self {
             rows: vec![
+                vec![AgentSidebarToken::StateIcon, AgentSidebarToken::Agent],
                 vec![
-                    AgentSidebarToken::StateIcon,
+                    AgentSidebarToken::AgentKind,
                     AgentSidebarToken::Workspace,
                     AgentSidebarToken::Tab,
                 ],
-                vec![AgentSidebarToken::Agent],
             ],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
@@ -447,12 +447,12 @@ mod tests {
         assert_eq!(
             config.agents.rows,
             vec![
+                vec![AgentSidebarToken::StateIcon, AgentSidebarToken::Agent],
                 vec![
-                    AgentSidebarToken::StateIcon,
+                    AgentSidebarToken::AgentKind,
                     AgentSidebarToken::Workspace,
                     AgentSidebarToken::Tab,
                 ],
-                vec![AgentSidebarToken::Agent],
             ]
         );
         assert!(config.agents.rows_by_agent.is_empty());

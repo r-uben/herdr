@@ -41,17 +41,18 @@ pub(super) fn agent_rows(
     entry: &AgentPanelEntry,
     state_text: &str,
 ) -> Vec<Vec<ResolvedToken>> {
-    config
-        .rows_for_agent(entry.agent)
-        .iter()
+    let rows = config.rows_for_agent(entry.agent);
+    // `agent` already falls back to the detected kind when the pane has no
+    // custom name, so a layout carrying both tokens repeats itself for unnamed
+    // panes. Drop `agent_kind` in exactly that case, wherever the two land: the
+    // pair reads as a repeat across two rows just as much as within one.
+    let kind_is_redundant = entry.agent_kind_label == entry.agent_label
+        && rows
+            .iter()
+            .flatten()
+            .any(|configured| matches!(configured.parts().0, AgentSidebarToken::Agent));
+    rows.iter()
         .filter_map(|row| {
-            // `agent` already falls back to the detected kind when the pane has
-            // no custom name, so a row carrying both tokens would repeat itself
-            // for unnamed panes. Drop `agent_kind` in exactly that case.
-            let kind_is_redundant = row
-                .iter()
-                .any(|configured| matches!(configured.parts().0, AgentSidebarToken::Agent))
-                && entry.agent_kind_label == entry.agent_label;
             let resolved = row
                 .iter()
                 .filter_map(|configured| {
@@ -267,6 +268,32 @@ mod tests {
             rows[0],
             vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent(
                 "pi".into()
+            ))]
+        );
+    }
+
+    #[test]
+    fn agent_kind_token_is_dropped_when_another_row_carries_the_agent_token() {
+        let config = AgentsSidebarConfig {
+            rows: vec![
+                vec![AgentSidebarToken::Agent],
+                vec![AgentSidebarToken::AgentKind, AgentSidebarToken::Workspace],
+            ],
+            ..Default::default()
+        };
+
+        let rows = agent_rows(&config, &entry(), "working");
+
+        assert_eq!(
+            rows[0],
+            vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent(
+                "pi".into()
+            ))]
+        );
+        assert_eq!(
+            rows[1],
+            vec![ResolvedToken::unstyled(ResolvedTokenKind::Workspace(
+                "repo".into()
             ))]
         );
     }

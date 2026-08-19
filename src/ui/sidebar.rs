@@ -1997,17 +1997,20 @@ mod tests {
         let (_, agent_area) = expanded_sidebar_sections(area, app.sidebar_section_split);
         let body = agent_panel_body_rect(agent_area, false);
 
+        // The default layout leads with the agent and carries the space
+        // underneath, so `agent_kind` on the second row is redundant here and
+        // drops out: an unnamed pane would otherwise print `pi` twice.
         let first = row_text(buffer, body.y, 25);
         let second = row_text(buffer, body.y + 1, 25);
-        assert!(first.contains("one"));
-        // This agent is the active one, so its gutter carries the edge mark;
-        // the row's own indent follows it.
-        assert_eq!(second, format!("{ACTIVE_EDGE_SYMBOL}   pi"));
+        // This agent is the active one, so both rows carry the edge mark in the
+        // reserved gutter; each row's own indent follows it.
+        assert_eq!(first, format!("{ACTIVE_EDGE_SYMBOL} \u{25cf} pi"));
+        assert_eq!(second, format!("{ACTIVE_EDGE_SYMBOL}   one"));
         assert!(!first.contains("working"));
         assert!(!second.contains("working"));
 
-        let workspace_x = find_symbol_x(buffer, body.y, body.width, "o");
-        let workspace_style = buffer[(workspace_x, body.y)].style();
+        let workspace_x = find_symbol_x(buffer, body.y + 1, body.width, "o");
+        let workspace_style = buffer[(workspace_x, body.y + 1)].style();
         assert_eq!(workspace_style.fg, Some(app.palette.text));
         assert!(workspace_style.add_modifier.contains(Modifier::BOLD));
         assert!(!workspace_style.add_modifier.contains(Modifier::DIM));
@@ -2015,8 +2018,8 @@ mod tests {
         // carries a blended background rather than the flat token color.
         assert!(matches!(workspace_style.bg, Some(Color::Rgb(..))));
 
-        let agent_x = find_symbol_x(buffer, body.y + 1, body.width, "p");
-        let agent_style = buffer[(agent_x, body.y + 1)].style();
+        let agent_x = find_symbol_x(buffer, body.y, body.width, "p");
+        let agent_style = buffer[(agent_x, body.y)].style();
         assert_eq!(agent_style.fg, Some(app.palette.overlay0));
         assert!(agent_style.add_modifier.contains(Modifier::DIM));
         assert!(!agent_style.add_modifier.contains(Modifier::BOLD));
@@ -2294,10 +2297,11 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
         let buffer = terminal.backend().buffer();
         let (_, agent_area) = expanded_sidebar_sections(area, app.sidebar_section_split);
         let body = agent_panel_body_rect(agent_area, false);
-        let first = row_text(buffer, body.y, 17);
+        // Space and tab sit on the second row under the default layout.
+        let context = row_text(buffer, body.y + 1, 17);
 
-        assert!(first.contains("logs"), "rendered row: {first:?}");
-        assert!(first.contains('·'), "rendered row: {first:?}");
+        assert!(context.contains("logs"), "rendered row: {context:?}");
+        assert!(context.contains('·'), "rendered row: {context:?}");
     }
 
     #[test]
