@@ -105,6 +105,7 @@ pub struct CustomThemeColors {
     pub sidebar_bg: Option<String>,
     pub pane_border: Option<String>,
     pub pane_border_focused: Option<String>,
+    pub pane_selection_bg: Option<String>,
     pub selection_bg: Option<String>,
     pub active_row_bg: Option<String>,
     pub surface0: Option<String>,
@@ -270,6 +271,9 @@ panel_bg = "#1e1e2e"
 sidebar_bg = "#181825"
 pane_border = "#313244"
 pane_border_focused = "#585b70"
+pane_selection_bg = "#4a3610"
+active_row_bg = "#313244"
+selection_bg = "#45475a"
 accent = "#ff79c6"
 red = "rgb(255, 85, 85)"
 "##;
@@ -280,6 +284,9 @@ red = "rgb(255, 85, 85)"
         assert_eq!(custom.sidebar_bg.as_deref(), Some("#181825"));
         assert_eq!(custom.pane_border.as_deref(), Some("#313244"));
         assert_eq!(custom.pane_border_focused.as_deref(), Some("#585b70"));
+        assert_eq!(custom.pane_selection_bg.as_deref(), Some("#4a3610"));
+        assert_eq!(custom.active_row_bg.as_deref(), Some("#313244"));
+        assert_eq!(custom.selection_bg.as_deref(), Some("#45475a"));
         assert_eq!(custom.accent.as_deref(), Some("#ff79c6"));
         assert_eq!(custom.red.as_deref(), Some("rgb(255, 85, 85)"));
         assert!(custom.green.is_none());

@@ -1141,7 +1141,7 @@ fn automatic_selection_bg(p: &Palette, host_theme: crate::terminal_theme::Termin
     // lightening of the host background, which reads as colourless -- and a
     // colourless tint takes on whatever sits behind a translucent terminal
     // rather than staying neutral. Themes that care must be able to say so.
-    if let Some(explicit) = p.selection_bg {
+    if let Some(explicit) = p.pane_selection_bg {
         return explicit;
     }
     let Some(background) = host_theme.background.map(terminal_theme_to_rgb) else {
@@ -2162,7 +2162,11 @@ mod tests {
     #[test]
     fn explicit_selection_bg_overrides_the_derived_neutral() {
         let host_theme = crate::terminal_theme::TerminalTheme {
-            background: Some(crate::terminal_theme::RgbColor { r: 24, g: 22, b: 22 }),
+            background: Some(crate::terminal_theme::RgbColor {
+                r: 24,
+                g: 22,
+                b: 22,
+            }),
             ..Default::default()
         };
         let mut palette = Palette::catppuccin();
@@ -2172,7 +2176,7 @@ mod tests {
         let derived = automatic_selection_bg(&palette, host_theme);
         assert!(matches!(derived, Color::Rgb(..)));
 
-        palette.selection_bg = Some(Color::Rgb(0x4a, 0x36, 0x10));
+        palette.pane_selection_bg = Some(Color::Rgb(0x4a, 0x36, 0x10));
         assert_eq!(
             automatic_selection_bg(&palette, host_theme),
             Color::Rgb(0x4a, 0x36, 0x10),
