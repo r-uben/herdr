@@ -29,6 +29,63 @@ pub(super) fn render_panel_shell(
     Some(inner)
 }
 
+/// Inner content rect of a rounded panel.
+///
+/// A rounded frame is still one cell thick on every side, so this is the plain
+/// one-cell inset. It exists as a named function only so hit-testing and
+/// rendering cannot drift apart.
+pub(crate) fn rounded_panel_inner(area: Rect) -> Option<Rect> {
+    if area.width < 3 || area.height < 3 {
+        return None;
+    }
+    Some(Rect::new(
+        area.x.saturating_add(1),
+        area.y.saturating_add(1),
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    ))
+}
+
+/// Panel shell with rounded corners.
+///
+/// Used by the transient popover under the pointer. A cell grid has exactly
+/// one rounded corner glyph, so the radius is fixed; the only lever left is
+/// contrast. On a transparent `panel_bg` a corner drawn in the same quiet
+/// token as the long edges vanishes into glass and the menu reads as a
+/// rectangle, so `corner_color` lifts the four arcs while `border_color`
+/// keeps the edges receding.
+pub(super) fn render_rounded_panel_shell(
+    frame: &mut Frame,
+    area: Rect,
+    border_color: Color,
+    corner_color: Color,
+    bg: Color,
+) -> Option<Rect> {
+    let inner = rounded_panel_inner(area)?;
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color))
+        .border_set(ratatui::symbols::border::ROUNDED)
+        .style(Style::default().bg(bg));
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+
+    let buf = frame.buffer_mut();
+    let right = area.x + area.width - 1;
+    let bottom = area.y + area.height - 1;
+    for (x, y) in [
+        (area.x, area.y),
+        (right, area.y),
+        (area.x, bottom),
+        (right, bottom),
+    ] {
+        if x < buf.area.right() && y < buf.area.bottom() {
+            buf[(x, y)].set_fg(corner_color);
+        }
+    }
+    Some(inner)
+}
+
 pub(super) fn panel_contrast_fg(p: &Palette) -> Color {
     match p.panel_bg {
         Color::Reset => p.surface_dim,
@@ -275,4 +332,66 @@ pub(super) fn centered_button_row(
             rect
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn draw_rounded(
+        width: u16,
+        height: u16,
+        border: Color,
+        corner: Color,
+        bg: Color,
+    ) -> ratatui::buffer::Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                let inner = render_rounded_panel_shell(
+                    frame,
+                    Rect::new(0, 0, width, height),
+                    border,
+                    corner,
+                    bg,
+                );
+                assert_eq!(inner, rounded_panel_inner(Rect::new(0, 0, width, height)));
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn rounded_shell_draws_arcs_and_lifts_them_above_the_edges() {
+        let border = Color::Rgb(58, 48, 42);
+        let corner = Color::Rgb(119, 107, 74);
+        let buf = draw_rounded(12, 6, border, corner, Color::Reset);
+
+        for ((x, y), glyph) in [
+            ((0u16, 0u16), "\u{256d}"),
+            ((11, 0), "\u{256e}"),
+            ((0, 5), "\u{2570}"),
+            ((11, 5), "\u{256f}"),
+        ] {
+            assert_eq!(buf[(x, y)].symbol(), glyph, "corner {x},{y}");
+            // The arc needs more contrast than the edges or it does not read
+            // as rounded on a transparent panel.
+            assert_eq!(buf[(x, y)].fg, corner, "corner {x},{y}");
+        }
+
+        assert_eq!(buf[(5, 0)].symbol(), "\u{2500}");
+        assert_eq!(buf[(5, 0)].fg, border);
+        assert_eq!(buf[(0, 3)].symbol(), "\u{2502}");
+        assert_eq!(buf[(0, 3)].fg, border);
+    }
+
+    #[test]
+    fn rounded_panel_inner_is_a_one_cell_inset() {
+        let area = Rect::new(3, 4, 16, 8);
+        let inner = rounded_panel_inner(area).expect("inner");
+        assert_eq!(inner, Rect::new(4, 5, 14, 6));
+        assert!(rounded_panel_inner(Rect::new(0, 0, 2, 8)).is_none());
+        assert!(rounded_panel_inner(Rect::new(0, 0, 8, 2)).is_none());
+    }
 }

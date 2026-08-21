@@ -97,7 +97,7 @@ pub(crate) use self::{
     panes::{apply_pane_chrome, pane_inner_rect, pane_is_scrolled_back},
     tab_surface::{tab_surface_cursor, tab_surface_hyperlinks, TabSurfaceView},
     tabs::{compute_tab_bar_view, tab_bar_content_area},
-    widgets::{centered_popup_rect, modal_stack_areas},
+    widgets::{centered_popup_rect, modal_stack_areas, rounded_panel_inner},
 };
 use crate::app::state::ViewLayout;
 use crate::app::{AppState, Mode};

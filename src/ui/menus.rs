@@ -2,11 +2,11 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Clear, Paragraph},
     Frame,
 };
 
-use super::widgets::{panel_contrast_fg, render_panel_shell};
+use super::widgets::{panel_contrast_fg, render_panel_shell, render_rounded_panel_shell};
 use crate::app::AppState;
 
 fn prefix_rhs_label(bindings: &crate::config::ActionKeybinds) -> String {
@@ -284,6 +284,8 @@ pub(super) fn render_resize_overlay(app: &AppState, frame: &mut Frame, area: Rec
 }
 
 pub(super) fn render_context_menu(app: &AppState, frame: &mut Frame) {
+    use crate::app::state::MenuRow;
+
     let Some(menu) = &app.context_menu else {
         return;
     };
@@ -292,24 +294,130 @@ pub(super) fn render_context_menu(app: &AppState, frame: &mut Frame) {
     let Some(menu_rect) = app.context_menu_rect() else {
         return;
     };
-    let Some(inner) = render_panel_shell(frame, menu_rect, p.accent, p.panel_bg) else {
+    // Chrome recedes: the long edges stay a quiet surface token so accent
+    // remains the hover mark. A thin surface1 arc on a transparent panel is
+    // rounding you cannot see, but lifting the corner all the way to overlay0
+    // makes it read as four highlights instead of one shape. Meeting halfway
+    // keeps the curve legible without turning the corners into decoration.
+    let corner = blend(p.surface1, p.overlay0);
+    let Some(inner) = render_rounded_panel_shell(frame, menu_rect, p.surface1, corner, p.panel_bg)
+    else {
         return;
     };
 
-    let items: Vec<ListItem> = menu
-        .items()
-        .iter()
-        .map(|item| ListItem::new(Line::from(*item)))
-        .collect();
-    let list = List::new(items)
-        .style(Style::default().fg(p.text))
-        .highlight_style(
-            Style::default()
-                .bg(p.accent)
-                .fg(panel_contrast_fg(p))
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol(" ");
-    let mut state = ListState::default().with_selected(Some(menu.list.highlighted));
-    frame.render_stateful_widget(list, inner, &mut state);
+    let hover_bg = menu_hover_bg(p);
+    let mut item_idx = 0usize;
+
+    for (visual, row) in menu.rows().iter().enumerate() {
+        let y = inner.y + visual as u16;
+        if y >= inner.y + inner.height {
+            break;
+        }
+        let line_rect = Rect::new(inner.x, y, inner.width, 1);
+
+        let item = match row {
+            MenuRow::Separator => {
+                // Inset by the same gutter the rows use, so the rule reads as a
+                // divider between groups instead of a seam in the border.
+                let rule = "\u{2500}".repeat(inner.width.saturating_sub(2) as usize);
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::raw(" "),
+                        Span::styled(rule, Style::default().fg(p.surface_dim)),
+                    ])),
+                    line_rect,
+                );
+                continue;
+            }
+            MenuRow::Item(item) => item,
+        };
+
+        let hovered = item_idx == menu.list.highlighted;
+        item_idx += 1;
+
+        let fg = if item.danger { p.red } else { p.text };
+        let base = Style::default().fg(fg);
+        let base = if hovered { base.bg(hover_bg) } else { base };
+
+        if hovered {
+            let buf = frame.buffer_mut();
+            for x in line_rect.x..line_rect.x + line_rect.width {
+                buf[(x, y)].set_style(Style::default().bg(hover_bg));
+            }
+        }
+
+        // Accent as a one-cell edge mark, the same signal the sidebar uses for
+        // the row you are on, instead of inverting the whole line.
+        let marker = if hovered { "\u{258c}" } else { " " };
+        let mut spans = vec![
+            Span::styled(
+                marker,
+                Style::default()
+                    .fg(p.accent)
+                    .bg(if hovered { hover_bg } else { p.panel_bg }),
+            ),
+            Span::styled(format!(" {}", item.display), base),
+        ];
+
+        // Right-hand column: a keybind hint, or a toggle marker. Both are
+        // trailing status for the row, so they share one aligned column.
+        let trailing = match item.toggle {
+            Some(on) => Some(if on {
+                ("\u{25cf}".to_string(), p.green)
+            } else {
+                ("\u{25cb}".to_string(), p.surface_dim)
+            }),
+            None => app
+                .context_menu_keybind(item.label)
+                .map(|key| (key, p.overlay0)),
+        };
+
+        if let Some((text, color)) = trailing {
+            let used: usize = spans.iter().map(|span| span.content.chars().count()).sum();
+            let pad = (inner.width as usize)
+                .saturating_sub(used + text.chars().count() + 1)
+                .max(1);
+            spans.push(Span::styled(" ".repeat(pad), base));
+            let style = Style::default().fg(color);
+            spans.push(Span::styled(
+                text,
+                if hovered { style.bg(hover_bg) } else { style },
+            ));
+        }
+
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).alignment(Alignment::Left),
+            line_rect,
+        );
+    }
+}
+
+/// Midpoint between two palette colors.
+///
+/// Themes only define discrete tokens, so a value that belongs between two of
+/// them has to be derived rather than added as another token. Falls back to
+/// `from` for terminal-indexed or default colors, whose channels are unknown.
+fn blend(from: ratatui::style::Color, to: ratatui::style::Color) -> ratatui::style::Color {
+    match (from, to) {
+        (ratatui::style::Color::Rgb(r1, g1, b1), ratatui::style::Color::Rgb(r2, g2, b2)) => {
+            ratatui::style::Color::Rgb(
+                ((r1 as u16 + r2 as u16) / 2) as u8,
+                ((g1 as u16 + g2 as u16) / 2) as u8,
+                ((b1 as u16 + b2 as u16) / 2) as u8,
+            )
+        }
+        _ => from,
+    }
+}
+
+/// Hover wash for menu rows.
+///
+/// Reuses the sidebar's active-row wash so both surfaces say "you are here"
+/// the same way. Themes that leave that token unset fall back to `surface1`,
+/// which is documented for hover states, rather than to an accent fill.
+fn menu_hover_bg(p: &crate::app::state::Palette) -> ratatui::style::Color {
+    match p.active_row_background() {
+        ratatui::style::Color::Reset => p.surface1,
+        color => color,
+    }
 }

@@ -1313,55 +1313,159 @@ pub struct ContextMenuState {
     pub list: MenuListState,
 }
 
+/// One rendered line of a context menu.
+///
+/// Separators exist only for presentation. Action dispatch and keyboard
+/// navigation index into [`ContextMenuState::items`], which skips them, so a
+/// separator can be inserted or moved without renumbering any action.
+pub enum MenuRow {
+    Item(MenuItem),
+    Separator,
+}
+
+pub struct MenuItem {
+    /// Action identity. Dispatch matches on this, so it must not change for
+    /// cosmetic reasons.
+    pub label: &'static str,
+    /// Text actually drawn. Split from `label` so a toggle can keep a stable
+    /// caption while its action label still encodes the transition.
+    pub display: &'static str,
+    /// `Some(state)` renders a filled/hollow marker instead of a bare row.
+    pub toggle: Option<bool>,
+    /// Destructive actions are tinted and pushed below a separator.
+    pub danger: bool,
+}
+
+impl MenuItem {
+    fn action(label: &'static str) -> Self {
+        Self {
+            label,
+            display: label,
+            toggle: None,
+            danger: false,
+        }
+    }
+
+    fn danger(label: &'static str) -> Self {
+        Self {
+            danger: true,
+            ..Self::action(label)
+        }
+    }
+
+    fn toggle(label: &'static str, display: &'static str, on: bool) -> Self {
+        Self {
+            label,
+            display,
+            toggle: Some(on),
+            danger: false,
+        }
+    }
+}
+
 impl ContextMenuState {
-    pub fn items(&self) -> Vec<&'static str> {
+    /// Presentation source of truth: every line, separators included.
+    pub fn rows(&self) -> Vec<MenuRow> {
+        use MenuRow::{Item, Separator};
+
         match self.kind {
-            ContextMenuKind::Workspace { .. } => vec!["Rename", "Close"],
+            ContextMenuKind::Workspace { .. } => vec![
+                Item(MenuItem::action("Rename")),
+                Separator,
+                Item(MenuItem::danger("Close")),
+            ],
             ContextMenuKind::GitWorkspace {
                 is_linked_worktree: false,
                 has_worktree_children: false,
                 ..
-            } => vec!["Rename", "Close", "New worktree", "Open worktree..."],
+            } => vec![
+                Item(MenuItem::action("Rename")),
+                Separator,
+                Item(MenuItem::action("New worktree")),
+                Item(MenuItem::action("Open worktree...")),
+                Separator,
+                Item(MenuItem::danger("Close")),
+            ],
             ContextMenuKind::GitWorkspace {
                 is_linked_worktree: true,
                 ..
-            } => vec!["Rename", "Close", "Delete worktree checkout..."],
+            } => vec![
+                Item(MenuItem::action("Rename")),
+                Separator,
+                Item(MenuItem::danger("Close")),
+                Item(MenuItem::danger("Delete worktree checkout...")),
+            ],
             ContextMenuKind::GitWorkspace {
                 is_linked_worktree: false,
                 has_worktree_children: true,
                 collapsed,
                 ..
             } => vec![
-                "Rename",
-                "Close group",
-                "New worktree",
-                "Open worktree...",
-                if collapsed { "Expand" } else { "Collapse" },
+                Item(MenuItem::action("Rename")),
+                Item(MenuItem::toggle(
+                    if collapsed { "Expand" } else { "Collapse" },
+                    "Expanded",
+                    !collapsed,
+                )),
+                Separator,
+                Item(MenuItem::action("New worktree")),
+                Item(MenuItem::action("Open worktree...")),
+                Separator,
+                Item(MenuItem::danger("Close group")),
             ],
-            ContextMenuKind::Tab { .. } => vec!["New tab", "Rename", "Close"],
+            ContextMenuKind::Tab { .. } => vec![
+                Item(MenuItem::action("Rename")),
+                Item(MenuItem::action("New tab")),
+                Separator,
+                Item(MenuItem::danger("Close")),
+            ],
             ContextMenuKind::Pane {
                 source_pane_id,
                 has_manual_label,
                 right_click_passthrough,
                 ..
             } => {
-                let mut items = vec!["Rename pane"];
+                let mut rows = vec![Item(MenuItem::action("Rename pane"))];
                 if has_manual_label {
-                    items.push("Clear pane name");
+                    rows.push(Item(MenuItem::action("Clear pane name")));
                 }
                 if source_pane_id.is_some() {
-                    items.push("Swap with focused pane");
+                    rows.push(Item(MenuItem::action("Swap with focused pane")));
                 }
-                items.extend(["Split right", "Split down", "Zoom"]);
-                items.push(if right_click_passthrough {
-                    "Use Herdr right-click menu"
-                } else {
-                    "Send right-clicks to pane"
-                });
-                items.push("Close pane");
-                items
+                rows.push(Separator);
+                rows.push(Item(MenuItem::action("Split right")));
+                rows.push(Item(MenuItem::action("Split down")));
+                rows.push(Item(MenuItem::action("Zoom")));
+                rows.push(Separator);
+                // The action label still names the transition because dispatch
+                // reads it; the caption names the setting so the row does not
+                // reword itself when toggled.
+                rows.push(Item(MenuItem::toggle(
+                    if right_click_passthrough {
+                        "Use Herdr right-click menu"
+                    } else {
+                        "Send right-clicks to pane"
+                    },
+                    "Right-clicks to pane",
+                    right_click_passthrough,
+                )));
+                rows.push(Separator);
+                rows.push(Item(MenuItem::danger("Close pane")));
+                rows
             }
         }
+    }
+
+    /// Action identity list. Index space for dispatch, hit-testing, and
+    /// keyboard navigation; separators are not addressable.
+    pub fn items(&self) -> Vec<&'static str> {
+        self.rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                MenuRow::Item(item) => Some(item.label),
+                MenuRow::Separator => None,
+            })
+            .collect()
     }
 }
 
@@ -2821,7 +2925,7 @@ mod tests {
 
         assert_eq!(
             menu.items(),
-            &["Rename", "Close", "New worktree", "Open worktree..."]
+            &["Rename", "New worktree", "Open worktree...", "Close"]
         );
     }
 
@@ -2843,10 +2947,10 @@ mod tests {
             menu.items(),
             &[
                 "Rename",
-                "Close group",
+                "Collapse",
                 "New worktree",
                 "Open worktree...",
-                "Collapse"
+                "Close group"
             ]
         );
     }

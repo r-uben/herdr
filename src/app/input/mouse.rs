@@ -1264,19 +1264,92 @@ impl AppState {
         Rect::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
     }
 
+    /// Keybind hint for a context-menu action, formatted the way the prefix
+    /// and navigate overlays format theirs, so the menu teaches the same keys
+    /// those bars advertise. `None` when the action has no prefix binding.
+    pub(crate) fn context_menu_keybind(&self, label: &str) -> Option<String> {
+        let kb = &self.keybinds;
+        let action = match label {
+            "Rename" | "Rename pane" => &kb.rename_pane,
+            "New tab" => &kb.new_tab,
+            "New worktree" => &kb.new_worktree,
+            "Open worktree..." => &kb.open_worktree,
+            "Delete worktree checkout..." => &kb.remove_worktree,
+            "Split right" => &kb.split_vertical,
+            "Split down" => &kb.split_horizontal,
+            "Zoom" => &kb.zoom,
+            "Close pane" => &kb.close_pane,
+            _ => return None,
+        };
+        let rhs = action.prefix_rhs_label()?;
+        let prefix = crate::config::format_key_combo((self.prefix_code, self.prefix_mods));
+        Some(format!("{prefix} {rhs}"))
+    }
+
+    /// Column layout for the open context menu: `(label_width, keybind_width)`.
+    fn context_menu_columns(&self) -> (u16, u16) {
+        let Some(menu) = self.context_menu.as_ref() else {
+            return (0, 0);
+        };
+        let mut label_w = 0u16;
+        let mut key_w = 0u16;
+        for row in menu.rows() {
+            let crate::app::state::MenuRow::Item(item) = row else {
+                continue;
+            };
+            label_w = label_w.max(item.display.chars().count() as u16);
+            // Toggle markers and keybind hints share the trailing column.
+            if item.toggle.is_some() {
+                key_w = key_w.max(1);
+            } else if let Some(key) = self.context_menu_keybind(item.label) {
+                key_w = key_w.max(key.chars().count() as u16);
+            }
+        }
+        (label_w, key_w)
+    }
+
+    /// Screen row of a context-menu action.
+    ///
+    /// Tests address entries by action so that inserting a separator or
+    /// reordering a group does not silently retarget a click.
+    #[cfg(test)]
+    pub(crate) fn context_menu_row_for_test(&self, label: &str) -> u16 {
+        let rect = self.context_menu_rect().expect("context menu rect");
+        let rows = self.context_menu.as_ref().expect("context menu").rows();
+        let visual = rows
+            .iter()
+            .position(
+                |row| matches!(row, crate::app::state::MenuRow::Item(item) if item.label == label),
+            )
+            .unwrap_or_else(|| panic!("context menu entry {label:?}"));
+        let inner = crate::ui::rounded_panel_inner(rect).expect("context menu inner");
+        inner.y + visual as u16
+    }
+
     pub(crate) fn context_menu_rect(&self) -> Option<Rect> {
         let menu = self.context_menu.as_ref()?;
         let screen = self.screen_rect();
-        let max_item_w = menu
-            .items()
-            .iter()
-            .map(|item| item.len() as u16)
-            .max()
-            .unwrap_or(0);
-        let menu_w = (max_item_w + 4).max(14).min(screen.width.max(1));
-        let menu_h = (menu.items().len() as u16 + 2).min(screen.height.max(1));
+        let (label_w, key_w) = self.context_menu_columns();
+        // 1 leading marker cell + 1 pad + label + gutter + keys + 1 pad, then borders.
+        let gutter = if key_w > 0 { 3 } else { 0 };
+        let menu_w = (label_w + key_w + gutter + 5)
+            .max(18)
+            .min(screen.width.max(1));
+        let menu_h = (menu.rows().len() as u16 + 2)
+            .max(3)
+            .min(screen.height.max(1));
         let x = menu.x.min(screen.x + screen.width.saturating_sub(menu_w));
-        let y = menu.y.min(screen.y + screen.height.saturating_sub(menu_h));
+        // Prefer opening downward, but flip above the click point when the menu
+        // would otherwise be pushed back up over the row that was clicked.
+        let fits_below = menu.y.saturating_add(menu_h) <= screen.y + screen.height;
+        let y = if fits_below {
+            menu.y
+        } else {
+            menu.y
+                .saturating_sub(menu_h)
+                .max(screen.y)
+                .min(screen.y + screen.height.saturating_sub(menu_h))
+        };
         Some(Rect::new(x, y, menu_w, menu_h))
     }
 
@@ -1286,24 +1359,39 @@ impl AppState {
 
     fn context_menu_item_at(&self, col: u16, row: u16) -> Option<usize> {
         let menu_rect = self.context_menu_rect()?;
-        let inner_x = menu_rect.x + 1;
-        let inner_y = menu_rect.y + 1;
-        let inner_w = menu_rect.width.saturating_sub(2);
-        let inner_h = menu_rect.height.saturating_sub(2);
-        let item_count = self
-            .context_menu
-            .as_ref()
-            .map(|menu| menu.items().len() as u16)
-            .unwrap_or(0);
-        if col >= inner_x
-            && col < inner_x + inner_w
-            && row >= inner_y
-            && row < inner_y + inner_h.min(item_count)
+        let inner = crate::ui::rounded_panel_inner(menu_rect)?;
+        let inner_x = inner.x;
+        let inner_y = inner.y;
+        let inner_w = inner.width;
+        let inner_h = inner.height;
+        let rows = self.context_menu.as_ref()?.rows();
+        if col < inner_x
+            || col >= inner_x + inner_w
+            || row < inner_y
+            || row >= inner_y + inner_h.min(rows.len() as u16)
         {
-            Some((row - inner_y) as usize)
-        } else {
-            None
+            return None;
         }
+        // Visual row -> action index: separators occupy a line but are not
+        // selectable, so they are skipped rather than counted.
+        let visual = (row - inner_y) as usize;
+        let mut item_idx = 0usize;
+        for (i, entry) in rows.iter().enumerate() {
+            match entry {
+                crate::app::state::MenuRow::Separator => {
+                    if i == visual {
+                        return None;
+                    }
+                }
+                crate::app::state::MenuRow::Item(_) => {
+                    if i == visual {
+                        return Some(item_idx);
+                    }
+                    item_idx += 1;
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn tab_at(&self, col: u16, row: u16) -> Option<usize> {
@@ -3397,7 +3485,14 @@ mod tests {
         app.state.mode = Mode::ContextMenu;
 
         let menu = app.state.context_menu_rect().unwrap();
-        app.handle_mouse(mouse(MouseEventKind::Moved, menu.x + 2, menu.y + 2));
+        let close_row = app.state.context_menu_row_for_test("Close");
+        app.handle_mouse(mouse(MouseEventKind::Moved, menu.x + 2, close_row));
+
+        assert_eq!(app.state.context_menu.as_ref().unwrap().list.highlighted, 1);
+
+        // The separator between Rename and Close occupies a line but is not a
+        // target, so hovering it must leave the highlight where it was.
+        app.handle_mouse(mouse(MouseEventKind::Moved, menu.x + 2, close_row - 1));
 
         assert_eq!(app.state.context_menu.unwrap().list.highlighted, 1);
     }
@@ -3731,10 +3826,11 @@ mod tests {
         app.state.mode = Mode::ContextMenu;
 
         let menu = app.state.context_menu_rect().unwrap();
+        let close_row = app.state.context_menu_row_for_test("Close");
         app.handle_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
             menu.x + 2,
-            menu.y + 2,
+            close_row,
         ));
 
         assert_eq!(app.state.workspaces.len(), 1);
@@ -4333,10 +4429,11 @@ mod tests {
             .state
             .context_menu_rect()
             .expect("tab context menu rect");
+        let close_row = app.state.context_menu_row_for_test("Close");
         app.handle_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
             menu.x + 2,
-            menu.y + 3,
+            close_row,
         ));
 
         assert_eq!(app.state.workspaces[0].tabs.len(), 1);
@@ -4378,20 +4475,15 @@ mod tests {
             first_info.inner_rect.y + 1,
         ));
 
-        let menu_state = app.state.context_menu.as_ref().expect("pane context menu");
-        let close_idx = menu_state
-            .items()
-            .iter()
-            .position(|item| *item == "Close pane")
-            .expect("close pane menu item");
         let menu = app
             .state
             .context_menu_rect()
             .expect("pane context menu rect");
+        let close_row = app.state.context_menu_row_for_test("Close pane");
         app.handle_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
             menu.x + 2,
-            menu.y + 1 + close_idx as u16,
+            close_row,
         ));
 
         assert_eq!(app.state.workspaces[0].tabs[0].layout.pane_count(), 1);
@@ -4431,20 +4523,15 @@ mod tests {
             pane_info.inner_rect.y + 1,
         ));
 
-        let menu_state = app.state.context_menu.as_ref().expect("pane context menu");
-        let close_idx = menu_state
-            .items()
-            .iter()
-            .position(|item| *item == "Close pane")
-            .expect("close pane menu item");
         let menu = app
             .state
             .context_menu_rect()
             .expect("pane context menu rect");
+        let close_row = app.state.context_menu_row_for_test("Close pane");
         app.handle_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
             menu.x + 2,
-            menu.y + 1 + close_idx as u16,
+            close_row,
         ));
 
         assert_eq!(app.state.selected, 0);
