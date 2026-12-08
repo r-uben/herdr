@@ -562,14 +562,20 @@ impl ClientState {
             return false;
         }
         let frame_output::ComposedFrame {
-            frame: mut frame_data,
+            frame: frame_data,
             graphics,
         } = frame_data.into();
-        // With capture enabled, host OSC 8 can intercept Ctrl-click before plugins.
-        // Keep semantic links internally and restore native links when capture is off.
-        if self.shell_mouse_capture_preference {
-            frame_data.hyperlinks.clear();
-        }
+        // On Linux/Windows, host OSC 8 can intercept Ctrl-click before plugins.
+        // On macOS, host terminals open OSC 8 links with Cmd-click (which does
+        // not conflict with plugin Ctrl-click), so keep OSC 8 links intact.
+        #[cfg(not(target_os = "macos"))]
+        let frame_data = {
+            let mut frame_data = frame_data;
+            if self.shell_mouse_capture_preference {
+                frame_data.hyperlinks.clear();
+            }
+            frame_data
+        };
         let frame_data = if self.draw_host_cursor {
             render_ansi::frame_with_drawn_cursor(frame_data)
         } else {
