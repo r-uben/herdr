@@ -13,11 +13,13 @@ pub(crate) struct ResolvedToken {
 pub(crate) enum ResolvedTokenKind {
     StateIcon,
     StateText(String),
+    Index(String),
     Machine(String),
     Workspace(String),
     Tab(String),
     Pane(String),
     Agent(String),
+    AgentKind(String),
     TerminalTitle(String),
     Branch(String),
     GitStatus { ahead: usize, behind: usize },
@@ -28,11 +30,13 @@ impl ResolvedTokenKind {
     fn text_value(&self) -> Option<&str> {
         match self {
             Self::StateText(value)
+            | Self::Index(value)
             | Self::Machine(value)
             | Self::Workspace(value)
             | Self::Tab(value)
             | Self::Pane(value)
             | Self::Agent(value)
+            | Self::AgentKind(value)
             | Self::TerminalTitle(value)
             | Self::Branch(value)
             | Self::Custom(value) => Some(value),
@@ -58,6 +62,7 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) tab: Option<&'a str>,
     pub(crate) pane: Option<&'a str>,
     pub(crate) agent_label: Option<&'a str>,
+    pub(crate) agent_kind_label: Option<&'a str>,
     pub(crate) terminal_title: Option<&'a str>,
     pub(crate) terminal_title_stripped: Option<&'a str>,
     pub(crate) canonical_agent: Option<crate::detect::Agent>,
@@ -69,9 +74,13 @@ pub(crate) fn agent_rows(
     context: AgentTokenContext<'_>,
     state_text: &str,
 ) -> Vec<Vec<ResolvedToken>> {
-    config
-        .rows_for_agent(context.canonical_agent)
-        .iter()
+    let rows = config.rows_for_agent(context.canonical_agent);
+    let kind_is_redundant = context.agent_kind_label == context.agent_label
+        && rows
+            .iter()
+            .flatten()
+            .any(|configured| matches!(configured.parts().0, AgentSidebarToken::Agent));
+    rows.iter()
         .filter_map(|row| {
             let resolved = row
                 .iter()
@@ -97,6 +106,10 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::Agent => context
                             .agent_label
                             .map(|value| ResolvedTokenKind::Agent(value.to_string())),
+                        AgentSidebarToken::AgentKind if kind_is_redundant => None,
+                        AgentSidebarToken::AgentKind => context
+                            .agent_kind_label
+                            .map(|value| ResolvedTokenKind::AgentKind(value.to_string())),
                         AgentSidebarToken::TerminalTitle => context
                             .terminal_title
                             .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
@@ -124,6 +137,8 @@ pub(crate) fn agent_rows(
 pub(crate) struct SpaceTokenContext<'a> {
     pub(crate) workspace: &'a str,
     pub(crate) branch: Option<&'a str>,
+    pub(crate) visible_number: Option<usize>,
+    pub(crate) index_width: usize,
     pub(crate) state_text: &'a str,
     pub(crate) ahead_behind: Option<(usize, usize)>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
@@ -147,6 +162,10 @@ pub(crate) fn space_rows(
                         SpaceSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(context.state_text.to_string()))
                         }
+                        SpaceSidebarToken::Index => context.visible_number.map(|number| {
+                            let width = context.index_width.max(1);
+                            ResolvedTokenKind::Index(format!("{number:>width$}"))
+                        }),
                         SpaceSidebarToken::Workspace => {
                             Some(ResolvedTokenKind::Workspace(context.workspace.to_string()))
                         }
@@ -178,8 +197,10 @@ pub(crate) fn space_rows(
 }
 
 pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
-    if matches!(previous.kind, ResolvedTokenKind::StateIcon)
-        || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
+    if matches!(
+        previous.kind,
+        ResolvedTokenKind::StateIcon | ResolvedTokenKind::Index(_)
+    ) || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
     {
         " "
     } else {
@@ -223,6 +244,7 @@ mod tests {
             tab: entry.tab.as_deref(),
             pane: entry.pane.as_deref(),
             agent_label: entry.agent_label.as_deref(),
+            agent_kind_label: None,
             terminal_title: entry.terminal_title.as_deref(),
             terminal_title_stripped: entry.terminal_title_stripped.as_deref(),
             canonical_agent: entry.canonical_agent,
@@ -328,6 +350,8 @@ rows = [[{ token = "$load", rules = [{ lt = 50, dim = true }] }]]
                 SpaceTokenContext {
                     workspace: "repo",
                     branch: None,
+                    visible_number: None,
+                    index_width: 1,
                     state_text: "working",
                     ahead_behind: None,
                     suppress_git_details: false,
@@ -377,6 +401,8 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 SpaceTokenContext {
                     workspace: "repo",
                     branch: None,
+                    visible_number: None,
+                    index_width: 1,
                     state_text: "working",
                     ahead_behind: None,
                     suppress_git_details: false,
@@ -546,6 +572,8 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 SpaceTokenContext {
                     workspace: "feature",
                     branch: Some("worktree/feature"),
+                    visible_number: None,
+                    index_width: 1,
                     state_text: "idle",
                     ahead_behind: Some((2, 1)),
                     tokens: &std::collections::HashMap::new(),
@@ -573,6 +601,8 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 SpaceTokenContext {
                     workspace: "repo",
                     branch: None,
+                    visible_number: None,
+                    index_width: 1,
                     state_text: "idle",
                     ahead_behind: None,
                     tokens: &tokens,

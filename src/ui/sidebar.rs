@@ -10,11 +10,132 @@ pub(crate) use self::tokens::{
     agent_rows as sidebar_agent_rows, space_rows as sidebar_space_rows, AgentTokenContext,
     ResolvedToken, ResolvedTokenKind, SpaceTokenContext,
 };
-use super::text::{display_width, truncate_end};
+use super::text::{abbreviate_segments, display_width, truncate_end};
 use crate::app::state::Palette;
 use crate::app::AppState;
 use crate::detect::AgentState;
 use crate::terminal::TerminalRuntimeRegistry;
+
+/// Leading-edge mark for the active sidebar or menu row.
+pub(crate) const ACTIVE_EDGE_SYMBOL: &str = "\u{258e}";
+
+/// Columns reserved at the leading edge of every sidebar row for state marks.
+pub(crate) const SIDEBAR_ROW_GUTTER: u16 = 1;
+
+fn color_rgb(color: ratatui::style::Color) -> Option<(u8, u8, u8)> {
+    match color {
+        ratatui::style::Color::Rgb(r, g, b) => Some((r, g, b)),
+        _ => None,
+    }
+}
+
+fn luma((r, g, b): (u8, u8, u8)) -> f32 {
+    0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+}
+
+fn lerp_rgb(from: (u8, u8, u8), to: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
+}
+
+fn row_wash_endpoint(p: &Palette, start: (u8, u8, u8)) -> Option<(u8, u8, u8)> {
+    if let Some(backdrop) = color_rgb(p.sidebar_bg).or_else(|| color_rgb(p.panel_bg)) {
+        return Some(backdrop);
+    }
+    let text = color_rgb(p.text)?;
+    Some(if luma(text) > 128.0 {
+        lerp_rgb(start, (0, 0, 0), 0.88)
+    } else {
+        lerp_rgb(start, (255, 255, 255), 0.88)
+    })
+}
+
+/// Colour of the active sidebar / menu row's leading edge mark.
+pub(crate) fn active_edge_color(p: &Palette) -> ratatui::style::Color {
+    if let Some(explicit) = p.active_edge {
+        return explicit;
+    }
+    match color_rgb(p.accent) {
+        Some(accent) => {
+            let (r, g, b) = lerp_rgb(accent, (255, 255, 255), 0.45);
+            ratatui::style::Color::Rgb(r, g, b)
+        }
+        None => p.accent,
+    }
+}
+
+/// Per-column backgrounds for a highlighted row: full strength at the left
+/// edge, fading out across `width`.
+pub(crate) fn row_wash_columns(
+    p: &Palette,
+    bg: ratatui::style::Color,
+    width: u16,
+) -> Option<Vec<ratatui::style::Color>> {
+    let start = color_rgb(bg)?;
+    let end = row_wash_endpoint(p, start)?;
+    if width == 0 {
+        return Some(Vec::new());
+    }
+    let span = f32::from(width.saturating_sub(1)).max(1.0);
+    Some(
+        (0..width)
+            .map(|x| {
+                let t = (f32::from(x) / span).powf(1.6);
+                let (r, g, b) = lerp_rgb(start, end, t);
+                ratatui::style::Color::Rgb(r, g, b)
+            })
+            .collect(),
+    )
+}
+
+/// Paint a horizontal fading wash across `area` in `buffer`, falling back to a
+/// flat `bg` fill when the colors cannot be interpolated.
+pub(crate) fn paint_row_wash(
+    buffer: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    bg: ratatui::style::Color,
+    palette: &Palette,
+) {
+    if area.is_empty() {
+        return;
+    }
+    if let Some(cols) = row_wash_columns(palette, bg, area.width) {
+        for y in area.y..area.bottom() {
+            for (offset, color) in cols.iter().enumerate() {
+                if let Some(cell) = buffer.cell_mut((area.x + offset as u16, y)) {
+                    cell.set_bg(*color);
+                }
+            }
+        }
+    } else {
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                if let Some(cell) = buffer.cell_mut((x, y)) {
+                    cell.set_bg(bg);
+                }
+            }
+        }
+    }
+}
+
+/// Paint the leading accent edge mark along column `area.x` for every row of `area`.
+pub(crate) fn paint_active_edge(
+    buffer: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    palette: &Palette,
+) {
+    if area.width < SIDEBAR_ROW_GUTTER || area.height == 0 {
+        return;
+    }
+    let edge = active_edge_color(palette);
+    for y in area.y..area.bottom() {
+        if let Some(cell) = buffer.cell_mut((area.x, y)) {
+            cell.set_symbol(ACTIVE_EDGE_SYMBOL);
+            cell.set_fg(edge);
+        }
+    }
+}
 
 pub(crate) struct AgentPanelEntry {
     pub ws_idx: usize,
@@ -117,6 +238,7 @@ pub(crate) fn resolved_token_spans(
         .iter()
         .map(|token| match &token.kind {
             ResolvedTokenKind::StateIcon => display_width(state_icon.0),
+            ResolvedTokenKind::Index(text) => display_width(text),
             ResolvedTokenKind::GitStatus { ahead, behind } => {
                 usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
                     + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
@@ -134,6 +256,7 @@ pub(crate) fn resolved_token_spans(
             | ResolvedTokenKind::Tab(text)
             | ResolvedTokenKind::Pane(text)
             | ResolvedTokenKind::Agent(text)
+            | ResolvedTokenKind::AgentKind(text)
             | ResolvedTokenKind::TerminalTitle(text)
             | ResolvedTokenKind::Branch(text)
             | ResolvedTokenKind::Custom(text) => display_width(text),
@@ -231,14 +354,22 @@ pub(crate) fn resolved_token_spans(
                 truncate_end(text, budgets[index]),
                 apply_token_style(state_text_style, token.style),
             )),
+            ResolvedTokenKind::Index(text) => spans.push(Span::styled(
+                text.clone(),
+                apply_token_style(Style::default().fg(palette.overlay0), token.style),
+            )),
             ResolvedTokenKind::Workspace(text) => spans.push(Span::styled(
+                abbreviate_segments(text, budgets[index]),
+                apply_token_style(workspace_style, token.style),
+            )),
+            ResolvedTokenKind::Agent(text) => spans.push(Span::styled(
                 truncate_end(text, budgets[index]),
                 apply_token_style(workspace_style, token.style),
             )),
             ResolvedTokenKind::Machine(text)
             | ResolvedTokenKind::Tab(text)
             | ResolvedTokenKind::Pane(text)
-            | ResolvedTokenKind::Agent(text)
+            | ResolvedTokenKind::AgentKind(text)
             | ResolvedTokenKind::Branch(text) => spans.push(Span::styled(
                 truncate_end(text, budgets[index]),
                 apply_token_style(secondary_style, token.style),

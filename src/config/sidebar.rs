@@ -113,6 +113,7 @@ pub enum AgentSidebarToken {
     Tab,
     Pane,
     Agent,
+    AgentKind,
     TerminalTitle,
     TerminalTitleStripped,
     Custom(String),
@@ -127,6 +128,7 @@ pub enum AgentSidebarToken {
 pub enum SpaceSidebarToken {
     StateIcon,
     StateText,
+    Index,
     Workspace,
     Branch,
     GitStatus,
@@ -277,6 +279,7 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
         AgentSidebarToken::Tab => "tab".into(),
         AgentSidebarToken::Pane => "pane".into(),
         AgentSidebarToken::Agent => "agent".into(),
+        AgentSidebarToken::AgentKind => "agent_kind".into(),
         AgentSidebarToken::TerminalTitle => "terminal_title".into(),
         AgentSidebarToken::TerminalTitleStripped => "terminal_title_stripped".into(),
         AgentSidebarToken::Custom(name) => format!("${name}"),
@@ -288,6 +291,7 @@ fn space_token_name(token: &SpaceSidebarToken) -> String {
     match token {
         SpaceSidebarToken::StateIcon => "state_icon".into(),
         SpaceSidebarToken::StateText => "state_text".into(),
+        SpaceSidebarToken::Index => "index".into(),
         SpaceSidebarToken::Workspace => "workspace".into(),
         SpaceSidebarToken::Branch => "branch".into(),
         SpaceSidebarToken::GitStatus => "git_status".into(),
@@ -336,6 +340,7 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
                 ("tab", Self::Tab),
                 ("pane", Self::Pane),
                 ("agent", Self::Agent),
+                ("agent_kind", Self::AgentKind),
                 ("terminal_title", Self::TerminalTitle),
                 ("terminal_title_stripped", Self::TerminalTitleStripped),
             ],
@@ -384,6 +389,7 @@ impl<'de> Deserialize<'de> for SpaceSidebarToken {
             &[
                 ("state_icon", Self::StateIcon),
                 ("state_text", Self::StateText),
+                ("index", Self::Index),
                 ("workspace", Self::Workspace),
                 ("branch", Self::Branch),
                 ("git_status", Self::GitStatus),
@@ -441,13 +447,13 @@ impl Default for AgentsSidebarConfig {
     fn default() -> Self {
         Self {
             rows: vec![
+                vec![AgentSidebarToken::StateIcon, AgentSidebarToken::Agent],
                 vec![
-                    AgentSidebarToken::StateIcon,
+                    AgentSidebarToken::AgentKind,
                     AgentSidebarToken::Machine,
                     AgentSidebarToken::Workspace,
                     AgentSidebarToken::Tab,
                 ],
-                vec![AgentSidebarToken::Agent],
             ],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
@@ -492,13 +498,13 @@ mod tests {
         assert_eq!(
             config.agents.rows,
             vec![
+                vec![AgentSidebarToken::StateIcon, AgentSidebarToken::Agent],
                 vec![
-                    AgentSidebarToken::StateIcon,
+                    AgentSidebarToken::AgentKind,
                     AgentSidebarToken::Machine,
                     AgentSidebarToken::Workspace,
                     AgentSidebarToken::Tab,
                 ],
-                vec![AgentSidebarToken::Agent],
             ]
         );
         assert!(config.agents.rows_by_agent.is_empty());

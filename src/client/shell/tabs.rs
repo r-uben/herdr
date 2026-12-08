@@ -100,29 +100,59 @@ pub(crate) fn render_tab_bar(
             break;
         }
         let rect = Rect::new(x, area.y, width, 1);
-        let style = if tab.focused {
-            let base = Style::default()
-                .fg(palette.accent_foreground())
-                .bg(palette.accent);
-            if tab.custom_label {
-                base.add_modifier(Modifier::BOLD)
-            } else {
-                base
-            }
+        let label_style = if tab.focused {
+            Style::default()
+                .fg(palette.text)
+                .bg(palette.panel_bg)
+                .add_modifier(Modifier::BOLD)
         } else if tab.custom_label {
-            Style::default().fg(palette.overlay1).bg(palette.surface0)
+            Style::default().fg(palette.overlay1).bg(palette.panel_bg)
         } else {
-            Style::default().fg(palette.overlay0).bg(palette.surface0)
+            Style::default().fg(palette.overlay0).bg(palette.panel_bg)
         };
-        let padding = width.saturating_sub(display_width(&name));
-        let left = padding / 2;
-        let text = format!(
-            "{empty:left$}{name}{empty:right_padding$}",
-            empty = "",
-            left = left as usize,
-            right_padding = padding.saturating_sub(left) as usize,
-        );
-        put_text(buffer, rect.x, rect.y, rect.width, &text, style);
+        let mark_style = Style::default()
+            .fg(crate::ui::active_edge_color(palette))
+            .bg(palette.panel_bg);
+        if tab.focused && width >= 4 {
+            let inner_w = width.saturating_sub(4);
+            let name_w = display_width(&name).min(inner_w);
+            let pad = inner_w.saturating_sub(name_w);
+            let left = pad / 2;
+            let right = pad.saturating_sub(left);
+            put_text(buffer, rect.x, rect.y, 2, " ｢", mark_style);
+            let padded_name = format!(
+                "{empty:left$}{name}{empty:right$}",
+                empty = "",
+                left = left as usize,
+                right = right as usize,
+            );
+            put_text(
+                buffer,
+                rect.x.saturating_add(2),
+                rect.y,
+                inner_w,
+                &padded_name,
+                label_style,
+            );
+            put_text(
+                buffer,
+                rect.right().saturating_sub(2),
+                rect.y,
+                2,
+                "｣ ",
+                mark_style,
+            );
+        } else {
+            let padding = width.saturating_sub(display_width(&name));
+            let left = padding / 2;
+            let text = format!(
+                "{empty:left$}{name}{empty:right_padding$}",
+                empty = "",
+                left = left as usize,
+                right_padding = padding.saturating_sub(left) as usize,
+            );
+            put_text(buffer, rect.x, rect.y, rect.width, &text, label_style);
+        }
         hits.tabs.push((rect, tab.tab_id.clone()));
         first_visible.get_or_insert(index);
         last_visible = Some(index);

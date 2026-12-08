@@ -225,8 +225,25 @@ pub(crate) fn render_sidebar(
             .fg(palette.overlay0)
             .add_modifier(Modifier::BOLD),
     );
+    if config.mouse_capture && workspace_area.width >= 13 && workspace_area.height > 0 {
+        let new_label = "+ new";
+        let new_width = new_label.len() as u16;
+        let new_x = workspace_area
+            .right()
+            .saturating_sub(new_width.saturating_add(1));
+        hits.new_workspace = Rect::new(new_x, workspace_area.y, new_width, 1);
+        put_text(
+            buffer,
+            new_x,
+            workspace_area.y,
+            new_width,
+            new_label,
+            Style::default().fg(palette.overlay0),
+        );
+    }
 
     let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let index_width = entries.len().max(1).to_string().len();
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -247,6 +264,8 @@ pub(crate) fn render_sidebar(
                         workspace,
                         displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
                         entry.indented,
+                        Some(0),
+                        index_width,
                         &config.spaces,
                     )
                     .len()
@@ -304,7 +323,14 @@ pub(crate) fn render_sidebar(
             continue;
         };
         let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
-        let rows = workspace_rows(workspace, status, entry.indented, &config.spaces);
+        let rows = workspace_rows(
+            workspace,
+            status,
+            entry.indented,
+            Some(entry_position + 1),
+            index_width,
+            &config.spaces,
+        );
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
             break;
@@ -375,61 +401,6 @@ pub(crate) fn render_sidebar(
         );
     }
 
-    let footer_y = workspace_area.bottom().saturating_sub(1);
-    if config.mouse_capture {
-        hits.new_workspace = Rect::new(
-            workspace_area.x,
-            footer_y,
-            5.min(workspace_area.width),
-            u16::from(workspace_area.height > 0),
-        );
-        put_text(
-            buffer,
-            workspace_area.x,
-            footer_y,
-            workspace_area.width,
-            " new",
-            Style::default().fg(palette.overlay0),
-        );
-        let attention = super::super::global_menu::global_menu_attention(snapshot);
-        let launcher_width = if attention { 8 } else { 6 }.min(workspace_area.width);
-        hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(launcher_width),
-            footer_y,
-            launcher_width,
-            1,
-        );
-        if attention {
-            let start_x = workspace_area.right().saturating_sub(6);
-            put_text(
-                buffer,
-                start_x,
-                footer_y,
-                2,
-                "● ",
-                Style::default()
-                    .fg(palette.accent)
-                    .add_modifier(Modifier::BOLD),
-            );
-            put_text(
-                buffer,
-                start_x.saturating_add(2),
-                footer_y,
-                4,
-                "menu",
-                Style::default().fg(palette.overlay0),
-            );
-        } else {
-            put_right_text(
-                buffer,
-                workspace_area,
-                footer_y,
-                "menu",
-                Style::default().fg(palette.overlay0),
-            );
-        }
-    }
-
     super::render_agent_panel(
         buffer,
         detail_area,
@@ -439,9 +410,47 @@ pub(crate) fn render_sidebar(
         hits,
     );
 
+    let bottom_y = area.bottom().saturating_sub(1);
+    if config.mouse_capture && area.height > 0 && area.width > 3 {
+        let attention = super::super::global_menu::global_menu_attention(snapshot);
+        let max_launcher = area.width.saturating_sub(3);
+        let launcher_width = if attention { 8 } else { 6 }.min(max_launcher);
+        hits.global_launcher = Rect::new(area.x.saturating_add(1), bottom_y, launcher_width, 1);
+        if attention {
+            let start_x = hits.global_launcher.right().saturating_sub(6);
+            put_text(
+                buffer,
+                start_x,
+                bottom_y,
+                2.min(launcher_width),
+                "● ",
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
+            put_text(
+                buffer,
+                start_x.saturating_add(2),
+                bottom_y,
+                4.min(launcher_width.saturating_sub(2)),
+                "menu",
+                Style::default().fg(palette.overlay0),
+            );
+        } else {
+            put_text(
+                buffer,
+                hits.global_launcher.x,
+                bottom_y,
+                launcher_width,
+                "menu",
+                Style::default().fg(palette.overlay0),
+            );
+        }
+    }
+
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
-        area.bottom().saturating_sub(1),
+        bottom_y,
         u16::from(area.width > 1),
         u16::from(area.height > 0),
     );
@@ -664,6 +673,8 @@ pub(in crate::client::shell) fn workspace_rows(
     workspace: &ClientShellWorkspace,
     status: crate::api::schema::AgentStatus,
     indented: bool,
+    visible_number: Option<usize>,
+    index_width: usize,
     config: &SpacesSidebarConfig,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
     let label = if indented && !workspace.custom_label {
@@ -681,6 +692,8 @@ pub(in crate::client::shell) fn workspace_rows(
         crate::ui::SpaceTokenContext {
             workspace: label,
             branch: workspace.branch.as_deref(),
+            visible_number,
+            index_width,
             state_text: status_text(status),
             ahead_behind: workspace.git_ahead_behind,
             tokens: &token_values,
@@ -779,10 +792,9 @@ pub(in crate::client::shell) fn render_workspace_rows(
         None
     };
     if let Some(background) = background {
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                buffer[(x, y)].set_bg(background);
-            }
-        }
+        crate::ui::paint_row_wash(buffer, area, background, palette);
+    }
+    if focused || selected {
+        crate::ui::paint_active_edge(buffer, area, palette);
     }
 }

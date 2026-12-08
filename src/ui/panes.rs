@@ -576,6 +576,8 @@ fn render_pane_borders(
     }
     add_split_border_cells(app.pane_gaps, split_borders, &mut cells);
 
+    let border_color = app.palette.pane_border_color();
+    let focused_border_color = app.palette.pane_border_focused_color();
     let buf = frame.buffer_mut();
     let area = buf.area;
     for ((x, y), line) in cells {
@@ -596,14 +598,74 @@ fn render_pane_borders(
         let cell = &mut buf[(x, y)];
         cell.set_symbol(symbol);
         let color = if focused {
-            app.palette.accent
+            focused_border_color
         } else {
-            app.palette.overlay0
+            border_color
         };
         cell.set_style(Style::default().fg(color));
     }
 
     render_pane_border_titles(app, ws, pane_infos, frame);
+    render_pane_focus_markers(app, pane_infos, frame);
+}
+
+const FOCUS_MARKER_LEFT: &str = "▶";
+const FOCUS_MARKER_RIGHT: &str = "◀";
+const FOCUS_MARKER_TOP: &str = "▼";
+const FOCUS_MARKER_BOTTOM: &str = "▲";
+const FOCUS_MARKER_MIN_EXTENT: u16 = 3;
+
+fn render_pane_focus_markers(app: &AppState, pane_infos: &[PaneInfo], frame: &mut Frame) {
+    if !app.pane_focus_markers || pane_infos.len() <= 1 {
+        return;
+    }
+    let Some(focused) = pane_infos.iter().find(|info| info.is_focused) else {
+        return;
+    };
+    let outer_left = pane_infos.iter().map(|i| i.rect.x).min().unwrap_or(0);
+    let outer_top = pane_infos.iter().map(|i| i.rect.y).min().unwrap_or(0);
+    let outer_right = pane_infos
+        .iter()
+        .map(|i| i.rect.x.saturating_add(i.rect.width))
+        .max()
+        .unwrap_or(0);
+    let outer_bottom = pane_infos
+        .iter()
+        .map(|i| i.rect.y.saturating_add(i.rect.height))
+        .max()
+        .unwrap_or(0);
+
+    let rect = focused.rect;
+    if rect.width < FOCUS_MARKER_MIN_EXTENT || rect.height < FOCUS_MARKER_MIN_EXTENT {
+        return;
+    }
+    let right = rect.x.saturating_add(rect.width).saturating_sub(1);
+    let bottom = rect.y.saturating_add(rect.height).saturating_sub(1);
+    let mid_x = rect.x + rect.width / 2;
+    let mid_y = rect.y + rect.height / 2;
+    let style = Style::default().fg(app.palette.pane_border_focused_color());
+    let buf = frame.buffer_mut();
+    let area = buf.area;
+    let mut put = |x: u16, y: u16, sym: &str| {
+        if x >= area.x && x < area.right() && y >= area.y && y < area.bottom() {
+            buf[(x, y)].set_symbol(sym).set_style(style);
+        }
+    };
+
+    if rect.x > outer_left && focused.borders.contains(Borders::LEFT) {
+        put(rect.x, mid_y, FOCUS_MARKER_LEFT);
+    }
+    if rect.x.saturating_add(rect.width) < outer_right && focused.borders.contains(Borders::RIGHT) {
+        put(right, mid_y, FOCUS_MARKER_RIGHT);
+    }
+    if rect.y > outer_top && focused.borders.contains(Borders::TOP) {
+        put(mid_x, rect.y, FOCUS_MARKER_TOP);
+    }
+    if rect.y.saturating_add(rect.height) < outer_bottom
+        && focused.borders.contains(Borders::BOTTOM)
+    {
+        put(mid_x, bottom, FOCUS_MARKER_BOTTOM);
+    }
 }
 
 fn add_split_border_cells(
@@ -837,6 +899,9 @@ fn automatic_selection_style(
 }
 
 fn automatic_selection_bg(p: &Palette, host_theme: crate::terminal_theme::TerminalTheme) -> Color {
+    if let Some(explicit) = p.pane_selection_bg {
+        return explicit;
+    }
     let fallback = selection_palette_background(p);
     let Some(background) = host_theme
         .background

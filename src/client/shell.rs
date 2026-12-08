@@ -175,6 +175,17 @@ fn pane_surface_topology_signature(surface: &PaneSurfaceFrame) -> u64 {
     hash
 }
 
+const ANIMATED_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn animated_spinner_glyph() -> &'static str {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let idx = ((millis / 120) as usize) % ANIMATED_SPINNER_FRAMES.len();
+    ANIMATED_SPINNER_FRAMES[idx]
+}
+
 fn status_icon(
     status: crate::api::schema::AgentStatus,
     style: crate::config::StatusIndicatorStyle,
@@ -193,6 +204,10 @@ fn status_icon(
         (StatusIndicatorStyle::Symbols, AgentStatus::Done) => "✓",
         (StatusIndicatorStyle::Symbols, AgentStatus::Idle) => "○",
         (StatusIndicatorStyle::Symbols, AgentStatus::Unknown) => "·",
+        (StatusIndicatorStyle::Animated, AgentStatus::Blocked) => "◉",
+        (StatusIndicatorStyle::Animated, AgentStatus::Working) => animated_spinner_glyph(),
+        (StatusIndicatorStyle::Animated, AgentStatus::Done | AgentStatus::Idle) => "✓",
+        (StatusIndicatorStyle::Animated, AgentStatus::Unknown) => "·",
     }
 }
 

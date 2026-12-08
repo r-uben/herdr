@@ -124,7 +124,7 @@ pub(super) fn render_agent_panel_header(
     });
     let sort_width = display_width(sort_label).min(area.width as usize) as u16;
     let sort_rect = Rect::new(
-        area.right().saturating_sub(sort_width),
+        area.right().saturating_sub(sort_width.saturating_add(1)),
         area.y + 1,
         sort_width,
         1,
@@ -303,6 +303,7 @@ pub(super) fn agent_row(
                 .as_deref()
                 .or_else(|| pane.and_then(|pane| pane.label.as_deref())),
             agent_label,
+            agent_kind_label: agent.agent.as_deref(),
             terminal_title: agent.terminal_title.as_deref(),
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,
@@ -325,11 +326,6 @@ pub(super) fn render_agent_row(
     config: &ClientShellConfig,
 ) {
     let palette = &config.palette;
-    let row_style = if row.focused {
-        Style::default().bg(palette.active_row_bg)
-    } else {
-        Style::default()
-    };
     let name_style = if row.focused {
         Style::default()
             .fg(palette.text)
@@ -353,9 +349,18 @@ pub(super) fn render_agent_row(
     } else {
         row.rows.clone()
     };
+    let gutter = crate::ui::SIDEBAR_ROW_GUTTER;
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
-        let indent = if index == 0 { 1 } else { 3 };
-        let mut spans = vec![ratatui::text::Span::raw(" ".repeat(indent))];
+        let extra_indent = if index == 0 { 0usize } else { 2usize };
+        let mut spans = if extra_indent > 0 {
+            vec![ratatui::text::Span::raw(" ".repeat(extra_indent))]
+        } else {
+            Vec::new()
+        };
+        let text_width = rect
+            .width
+            .saturating_sub(gutter)
+            .saturating_sub(extra_indent as u16) as usize;
         spans.extend(crate::ui::resolved_token_spans(
             tokens,
             icon,
@@ -364,12 +369,21 @@ pub(super) fn render_agent_row(
             secondary,
             secondary,
             palette,
-            rect.width.saturating_sub(indent as u16) as usize,
+            text_width,
         ));
-        Paragraph::new(Line::from(spans)).style(row_style).render(
-            Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
+        Paragraph::new(Line::from(spans)).render(
+            Rect::new(
+                rect.x.saturating_add(gutter),
+                rect.y + index as u16,
+                rect.width.saturating_sub(gutter),
+                1,
+            ),
             buffer,
         );
+    }
+    if row.focused {
+        crate::ui::paint_row_wash(buffer, rect, palette.active_row_bg, palette);
+        crate::ui::paint_active_edge(buffer, rect, palette);
     }
 }
 

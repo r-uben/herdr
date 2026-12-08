@@ -33,9 +33,10 @@ pub(crate) use self::scrollbar::{
     scrollbar_thumb_grab_offset,
 };
 pub(crate) use self::sidebar::{
-    agent_panel_entries_from, expanded_sidebar_sections, resolved_token_spans, sidebar_agent_rows,
-    sidebar_section_divider_rect, sidebar_space_rows, AgentPanelEntry, AgentTokenContext,
-    ResolvedToken, ResolvedTokenKind, SpaceTokenContext,
+    active_edge_color, agent_panel_entries_from, expanded_sidebar_sections, paint_active_edge,
+    paint_row_wash, resolved_token_spans, sidebar_agent_rows, sidebar_section_divider_rect,
+    sidebar_space_rows, AgentPanelEntry, AgentTokenContext, ResolvedToken, ResolvedTokenKind,
+    SpaceTokenContext, SIDEBAR_ROW_GUTTER,
 };
 use self::status::copy_feedback_rect;
 pub(crate) use self::status::{render_config_diagnostic_buffer, render_copy_feedback_buffer};

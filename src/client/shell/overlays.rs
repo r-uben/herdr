@@ -167,18 +167,112 @@ pub(crate) fn render_context_menu(
     menu: &ClientContextMenuOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
+    render_context_menu_with_keybinds(buffer, menu, palette, None)
+}
+
+pub(crate) fn render_context_menu_with_keybinds(
+    buffer: &mut Buffer,
+    menu: &ClientContextMenuOverlay,
+    palette: &Palette,
+    keybinds: Option<&crate::config::Keybinds>,
+) -> Option<OverlayRender> {
+    enum VisualRow<'a> {
+        Separator,
+        Item {
+            index: usize,
+            label: &'a str,
+            danger: bool,
+            toggle: Option<bool>,
+            hint: Option<String>,
+        },
+    }
+
     let items = menu.items();
+    let passthrough = match &menu.target {
+        ClientContextMenuTarget::Pane {
+            right_click_passthrough,
+            ..
+        } => Some(*right_click_passthrough),
+        _ => None,
+    };
+
+    let mut visual_rows = Vec::new();
+    let mut prev_group: Option<u8> = None;
+    for (index, item) in items.iter().enumerate() {
+        let group = match item.action {
+            ClientContextMenuAction::Rename
+            | ClientContextMenuAction::NewTab
+            | ClientContextMenuAction::RenamePane
+            | ClientContextMenuAction::ClearPaneName
+            | ClientContextMenuAction::SwapWithFocusedPane => 0,
+            ClientContextMenuAction::NewWorktree
+            | ClientContextMenuAction::OpenWorktree
+            | ClientContextMenuAction::ToggleGroup
+            | ClientContextMenuAction::SplitRight
+            | ClientContextMenuAction::SplitDown
+            | ClientContextMenuAction::Zoom => 1,
+            ClientContextMenuAction::ToggleRightClickPassthrough => 2,
+            ClientContextMenuAction::Close
+            | ClientContextMenuAction::RemoveWorktree
+            | ClientContextMenuAction::ClosePane => 3,
+        };
+        if let Some(prev) = prev_group {
+            if prev != group {
+                visual_rows.push(VisualRow::Separator);
+            }
+        }
+        prev_group = Some(group);
+
+        let danger = matches!(
+            item.action,
+            ClientContextMenuAction::Close
+                | ClientContextMenuAction::RemoveWorktree
+                | ClientContextMenuAction::ClosePane
+        );
+        let toggle = match item.action {
+            ClientContextMenuAction::ToggleRightClickPassthrough => passthrough,
+            _ => None,
+        };
+        let hint = keybinds.and_then(|kb| context_menu_keybind(&menu.target, item.action, kb));
+        visual_rows.push(VisualRow::Item {
+            index,
+            label: item.label,
+            danger,
+            toggle,
+            hint,
+        });
+    }
+
     let screen = buffer.area;
-    let max_item_width = items
+    let max_row_width = visual_rows
         .iter()
-        .map(|item| display_width(item.label))
+        .map(|row| match row {
+            VisualRow::Separator => 0,
+            VisualRow::Item {
+                label,
+                toggle,
+                hint,
+                ..
+            } => {
+                let trailing = if toggle.is_some() {
+                    3usize
+                } else if let Some(h) = hint {
+                    display_width(h) as usize + 2
+                } else {
+                    0
+                };
+                // 2 cells leading ("▌ ") + label + trailing + 1 cell right pad
+                (display_width(label) as usize) + trailing + 3
+            }
+        })
         .max()
-        .unwrap_or(0);
-    let width = max_item_width
-        .saturating_add(4)
-        .max(14)
+        .unwrap_or(0)
+        .min(u16::MAX as usize) as u16;
+    let width = max_row_width
+        .saturating_add(2)
+        .max(18)
         .min(screen.width.max(1));
-    let height = (items.len() as u16)
+    let height = (visual_rows.len() as u16)
         .saturating_add(2)
         .min(screen.height.max(1));
     let x = menu
@@ -190,32 +284,206 @@ pub(crate) fn render_context_menu(
             .saturating_add(screen.height.saturating_sub(height)),
     );
     let rect = Rect::new(x, y, width, height);
-    let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
+    let corner = blend_color(palette.surface1, palette.overlay0);
+    let inner = rounded_panel(buffer, rect, palette.surface1, corner, palette.panel_bg)?;
+
+    let hover_bg = if palette.active_row_bg != ratatui::style::Color::Reset {
+        palette.active_row_bg
+    } else {
+        palette.surface0
+    };
+    let edge_color = crate::ui::active_edge_color(palette);
     let mut rows = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let row_y = inner.y.saturating_add(index as u16);
+    for (visual, row) in visual_rows.iter().enumerate() {
+        let row_y = inner.y.saturating_add(visual as u16);
         if row_y >= inner.bottom() {
             break;
         }
-        let row = Rect::new(inner.x, row_y, inner.width, 1);
-        let highlighted = index == menu.highlighted;
-        let style = if highlighted {
-            Style::default()
-                .fg(palette.accent_foreground())
-                .bg(palette.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(palette.text).bg(palette.panel_bg)
-        };
-        buffer.set_style(row, style);
-        put_text(buffer, row.x, row.y, row.width, item.label, style);
-        rows.push((row, index));
+        let line_rect = Rect::new(inner.x, row_y, inner.width, 1);
+        match row {
+            VisualRow::Separator => {
+                let rule = "─".repeat(inner.width.saturating_sub(2) as usize);
+                put_text(
+                    buffer,
+                    inner.x.saturating_add(1),
+                    row_y,
+                    inner.width.saturating_sub(2),
+                    &rule,
+                    Style::default()
+                        .fg(palette.surface_dim)
+                        .bg(palette.panel_bg),
+                );
+            }
+            VisualRow::Item {
+                index,
+                label,
+                danger,
+                toggle,
+                hint,
+            } => {
+                let highlighted = *index == menu.highlighted;
+                let bg = if highlighted {
+                    hover_bg
+                } else {
+                    palette.panel_bg
+                };
+                let fg = if *danger { palette.red } else { palette.text };
+                let base_style = Style::default().fg(fg).bg(bg);
+                if highlighted {
+                    crate::ui::paint_row_wash(buffer, line_rect, hover_bg, palette);
+                } else {
+                    buffer.set_style(line_rect, base_style);
+                }
+                let marker_x = line_rect.x;
+                if highlighted {
+                    if let Some(cell) = buffer.cell_mut((marker_x, row_y)) {
+                        cell.set_symbol("\u{258c}").set_fg(edge_color);
+                    }
+                }
+                let label_x = line_rect.x.saturating_add(2);
+                let trailing: Option<(String, ratatui::style::Color)> = match toggle {
+                    Some(true) => Some(("\u{25cf}".to_string(), palette.green)),
+                    Some(false) => Some(("\u{25cb}".to_string(), palette.surface_dim)),
+                    None => hint.as_ref().map(|h| (h.clone(), palette.overlay0)),
+                };
+                let trailing_w = trailing
+                    .as_ref()
+                    .map(|(text, _)| display_width(text).saturating_add(2))
+                    .unwrap_or(0);
+                let label_budget = line_rect.width.saturating_sub(2).saturating_sub(trailing_w);
+                put_text(buffer, label_x, row_y, label_budget, label, base_style);
+                if let Some((text, color)) = trailing {
+                    let w = display_width(&text);
+                    let tx = line_rect.right().saturating_sub(w.saturating_add(1));
+                    let cell_bg = buffer.cell((tx, row_y)).map(|c| c.bg).unwrap_or(bg);
+                    put_text(
+                        buffer,
+                        tx,
+                        row_y,
+                        w,
+                        &text,
+                        Style::default().fg(color).bg(cell_bg),
+                    );
+                }
+                rows.push((line_rect, *index));
+            }
+        }
     }
     Some(OverlayRender {
         area: rect,
         menu_rows: rows,
         ..OverlayRender::default()
     })
+}
+
+fn context_menu_keybind(
+    target: &ClientContextMenuTarget,
+    action: ClientContextMenuAction,
+    keybinds: &crate::config::Keybinds,
+) -> Option<String> {
+    let binding = match (target, action) {
+        (ClientContextMenuTarget::Workspace { .. }, ClientContextMenuAction::Rename) => {
+            &keybinds.rename_workspace
+        }
+        (ClientContextMenuTarget::Workspace { .. }, ClientContextMenuAction::Close) => {
+            &keybinds.close_workspace
+        }
+        (ClientContextMenuTarget::Workspace { .. }, ClientContextMenuAction::NewWorktree) => {
+            &keybinds.new_worktree
+        }
+        (ClientContextMenuTarget::Workspace { .. }, ClientContextMenuAction::OpenWorktree) => {
+            &keybinds.open_worktree
+        }
+        (ClientContextMenuTarget::Workspace { .. }, ClientContextMenuAction::RemoveWorktree) => {
+            &keybinds.remove_worktree
+        }
+        (ClientContextMenuTarget::Tab { .. }, ClientContextMenuAction::NewTab) => &keybinds.new_tab,
+        (ClientContextMenuTarget::Tab { .. }, ClientContextMenuAction::Rename) => {
+            &keybinds.rename_tab
+        }
+        (ClientContextMenuTarget::Tab { .. }, ClientContextMenuAction::Close) => {
+            &keybinds.close_tab
+        }
+        (ClientContextMenuTarget::Pane { .. }, ClientContextMenuAction::RenamePane) => {
+            &keybinds.rename_pane
+        }
+        (ClientContextMenuTarget::Pane { .. }, ClientContextMenuAction::SplitRight) => {
+            &keybinds.split_vertical
+        }
+        (ClientContextMenuTarget::Pane { .. }, ClientContextMenuAction::SplitDown) => {
+            &keybinds.split_horizontal
+        }
+        (ClientContextMenuTarget::Pane { .. }, ClientContextMenuAction::Zoom) => &keybinds.zoom,
+        (ClientContextMenuTarget::Pane { .. }, ClientContextMenuAction::ClosePane) => {
+            &keybinds.close_pane
+        }
+        _ => return None,
+    };
+    binding.prefix_rhs_label().or_else(|| binding.label())
+}
+
+fn blend_color(a: ratatui::style::Color, b: ratatui::style::Color) -> ratatui::style::Color {
+    match (a, b) {
+        (ratatui::style::Color::Rgb(r1, g1, b1), ratatui::style::Color::Rgb(r2, g2, b2)) => {
+            ratatui::style::Color::Rgb(
+                ((u16::from(r1) + u16::from(r2)) / 2) as u8,
+                ((u16::from(g1) + u16::from(g2)) / 2) as u8,
+                ((u16::from(b1) + u16::from(b2)) / 2) as u8,
+            )
+        }
+        _ => a,
+    }
+}
+
+fn rounded_panel(
+    b: &mut Buffer,
+    a: Rect,
+    border_color: ratatui::style::Color,
+    corner_color: ratatui::style::Color,
+    bg: ratatui::style::Color,
+) -> Option<Rect> {
+    if a.width < 3 || a.height < 3 {
+        return None;
+    }
+    let background = Style::default().bg(bg).remove_modifier(Modifier::DIM);
+    let border = Style::default()
+        .fg(border_color)
+        .bg(bg)
+        .remove_modifier(Modifier::DIM);
+    let corner = Style::default()
+        .fg(corner_color)
+        .bg(bg)
+        .remove_modifier(Modifier::DIM);
+    for y in a.y..a.bottom() {
+        for x in a.x..a.right() {
+            b[(x, y)].set_symbol(" ").set_style(background);
+        }
+    }
+    let right = a.right() - 1;
+    let bottom = a.bottom() - 1;
+    for x in a.x..a.right() {
+        let (top_sym, top_style) = if x == a.x {
+            ("╭", corner)
+        } else if x == right {
+            ("╮", corner)
+        } else {
+            ("─", border)
+        };
+        b[(x, a.y)].set_symbol(top_sym).set_style(top_style);
+        let (bot_sym, bot_style) = if x == a.x {
+            ("╰", corner)
+        } else if x == right {
+            ("╯", corner)
+        } else {
+            ("─", border)
+        };
+        b[(x, bottom)].set_symbol(bot_sym).set_style(bot_style);
+    }
+    for y in a.y + 1..bottom {
+        b[(a.x, y)].set_symbol("│").set_style(border);
+        b[(right, y)].set_symbol("│").set_style(border);
+    }
+    Some(Rect::new(a.x + 1, a.y + 1, a.width - 2, a.height - 2))
 }
 
 fn panel(
