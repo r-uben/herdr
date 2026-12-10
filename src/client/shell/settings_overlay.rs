@@ -48,7 +48,7 @@ pub(super) fn render_settings_overlay(
         22
     };
     let popup = popup(buffer.area, 76, height)?;
-    let inner = panel(buffer, popup, palette.accent, palette.panel_bg)?;
+    let inner = super::overlays::glass_panel(buffer, popup, palette)?;
     if inner.width < 20 || inner.height < 8 {
         return None;
     }

@@ -61,16 +61,21 @@ pub(super) fn render_mode_bar(
         .fg(palette.accent)
         .bg(palette.panel_bg)
         .add_modifier(Modifier::BOLD);
+    let mode_bg = if palette.active_row_bg != ratatui::style::Color::Reset {
+        palette.active_row_bg
+    } else {
+        palette.panel_bg
+    };
+    let mode_fg = if endpoint_error.is_some() {
+        palette.red
+    } else if mode == ClientShellMode::Resize {
+        palette.mauve
+    } else {
+        crate::ui::active_edge_color(palette)
+    };
     let mode_style = Style::default()
-        .fg(match palette.panel_bg {
-            ratatui::style::Color::Reset => palette.surface_dim,
-            color => color,
-        })
-        .bg(if mode == ClientShellMode::Resize {
-            palette.mauve
-        } else {
-            palette.accent
-        })
+        .fg(mode_fg)
+        .bg(mode_bg)
         .add_modifier(Modifier::BOLD);
     let prefix = keybinds.primary_prefix_label();
     let prefix_rhs = |bindings: &crate::config::ActionKeybinds| {
@@ -89,7 +94,7 @@ pub(super) fn render_mode_bar(
         match mode {
             ClientShellMode::Prefix => {
                 segments.extend([
-                    (" PREFIX ".to_owned(), mode_style),
+                    ("\u{258e} PREFIX ".to_owned(), mode_style),
                     (" ".to_owned(), base),
                     ("esc".to_owned(), key),
                     (" cancel  ".to_owned(), base),
@@ -103,7 +108,7 @@ pub(super) fn render_mode_bar(
             }
             ClientShellMode::Navigate => {
                 segments.extend([
-                    (" NAVIGATE ".to_owned(), mode_style),
+                    ("\u{258e} NAVIGATE ".to_owned(), mode_style),
                     (" esc back  ".to_owned(), base),
                     ("↑/↓".to_owned(), key),
                     (" workspace  ".to_owned(), base),
@@ -115,7 +120,7 @@ pub(super) fn render_mode_bar(
             }
             ClientShellMode::Resize => {
                 segments.extend([
-                    (" RESIZE ".to_owned(), mode_style),
+                    ("\u{258e} RESIZE ".to_owned(), mode_style),
                     ("  ".to_owned(), base),
                     ("h/l".to_owned(), key),
                     (" width  ".to_owned(), base),

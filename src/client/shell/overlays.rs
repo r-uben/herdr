@@ -113,7 +113,13 @@ pub(crate) fn render_global_menu(
         .min(screen.right().saturating_sub(width));
     let y = launcher.y.saturating_sub(height).max(screen.y);
     let rect = Rect::new(x, y, width, height);
-    let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
+    let inner = glass_panel(buffer, rect, palette)?;
+    let hover_bg = if palette.active_row_bg != ratatui::style::Color::Reset {
+        palette.active_row_bg
+    } else {
+        palette.surface0
+    };
+    let edge_color = crate::ui::active_edge_color(palette);
     let mut rows = Vec::new();
     for (index, (label, action)) in items.iter().enumerate() {
         let row_y = inner.y.saturating_add(index as u16);
@@ -122,36 +128,58 @@ pub(crate) fn render_global_menu(
         }
         let row = Rect::new(inner.x, row_y, inner.width, 1);
         let highlighted = index == menu.highlighted;
+        let bg = if highlighted {
+            hover_bg
+        } else {
+            palette.panel_bg
+        };
         let style = if highlighted {
             Style::default()
-                .fg(palette.accent_foreground())
-                .bg(palette.accent)
+                .fg(palette.text)
+                .bg(bg)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(palette.text).bg(palette.panel_bg)
         };
-        buffer.set_style(row, style);
+        if highlighted {
+            crate::ui::paint_row_wash(buffer, row, hover_bg, palette);
+            if let Some(cell) = buffer.cell_mut((row.x, row.y)) {
+                cell.set_symbol("\u{258c}").set_fg(edge_color);
+            }
+        } else {
+            buffer.set_style(row, style);
+        }
         let has_badge = super::super::global_menu::global_menu_item_has_badge(snapshot, *action);
         if has_badge {
-            let badge_style = if highlighted {
-                style
-            } else {
-                Style::default()
-                    .fg(palette.accent)
-                    .bg(palette.panel_bg)
-                    .add_modifier(Modifier::BOLD)
-            };
-            put_text(buffer, row.x, row.y, row.width.min(2), " ●", badge_style);
+            let badge_style = Style::default()
+                .fg(palette.accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD);
             put_text(
                 buffer,
-                row.x.saturating_add(2),
+                row.x.saturating_add(1),
                 row.y,
-                row.width.saturating_sub(2),
-                &format!(" {label}"),
+                row.width.saturating_sub(1).min(2),
+                "● ",
+                badge_style,
+            );
+            put_text(
+                buffer,
+                row.x.saturating_add(3),
+                row.y,
+                row.width.saturating_sub(3),
+                label,
                 style,
             );
         } else {
-            put_text(buffer, row.x, row.y, row.width, &format!(" {label}"), style);
+            put_text(
+                buffer,
+                row.x.saturating_add(1),
+                row.y,
+                row.width.saturating_sub(1),
+                &format!(" {label}"),
+                style,
+            );
         }
         rows.push((row, index));
     }
@@ -486,6 +514,11 @@ fn rounded_panel(
     Some(Rect::new(a.x + 1, a.y + 1, a.width - 2, a.height - 2))
 }
 
+pub(super) fn glass_panel(b: &mut Buffer, a: Rect, p: &Palette) -> Option<Rect> {
+    let corner = blend_color(p.surface1, p.overlay0);
+    rounded_panel(b, a, p.surface1, corner, p.panel_bg)
+}
+
 fn panel(
     b: &mut Buffer,
     a: Rect,
@@ -505,9 +538,9 @@ fn panel(
     for x in a.x..a.right() {
         b[(x, a.y)]
             .set_symbol(if x == a.x {
-                "┌"
+                "╭"
             } else if x + 1 == a.right() {
-                "┐"
+                "╮"
             } else {
                 "─"
             })
@@ -515,9 +548,9 @@ fn panel(
         let y = a.bottom() - 1;
         b[(x, y)]
             .set_symbol(if x == a.x {
-                "└"
+                "╰"
             } else if x + 1 == a.right() {
-                "┘"
+                "╯"
             } else {
                 "─"
             })
@@ -578,7 +611,7 @@ fn render_release_notes_overlay(
         crate::ui::RELEASE_NOTES_MODAL_SIZE.0,
         crate::ui::RELEASE_NOTES_MODAL_SIZE.1,
     )?;
-    let inner = panel(b, outer, p.accent, p.panel_bg)?;
+    let inner = glass_panel(b, outer, p)?;
     if inner.height < 8 || inner.width < 20 {
         return Some(OverlayRender {
             area: outer,
@@ -693,7 +726,7 @@ fn render_product_announcement_overlay(
         crate::ui::PRODUCT_ANNOUNCEMENT_MODAL_SIZE.0,
         crate::ui::PRODUCT_ANNOUNCEMENT_MODAL_SIZE.1,
     )?;
-    let inner = panel(b, outer, p.accent, p.panel_bg)?;
+    let inner = glass_panel(b, outer, p)?;
     if inner.height < 8 || inner.width < 20 {
         return Some(OverlayRender {
             area: outer,
@@ -811,7 +844,7 @@ fn render_onboarding_overlay(
         + display_width(crate::ui::ONBOARDING_HELP_LABEL)
         + display_width(crate::ui::ONBOARDING_HELP_SUFFIX);
     let outer = popup_with_width_cap(b.area, (hint_width + 5).max(64), 16, 3)?;
-    let inner = panel(b, outer, p.accent, p.panel_bg)?;
+    let inner = glass_panel(b, outer, p)?;
     if inner.height < 11 {
         return Some(OverlayRender {
             area: outer,
@@ -909,7 +942,7 @@ fn render_rename_overlay(
     p: &Palette,
 ) -> Option<OverlayRender> {
     let q = popup(b.area, 56, 7)?;
-    let i = panel(b, q, p.accent, p.panel_bg)?;
+    let i = glass_panel(b, q, p)?;
     put_text(
         b,
         i.x,
@@ -983,7 +1016,7 @@ fn render_navigator_overlay(
         height,
     )
     .intersection(a);
-    let i = panel(b, q, p.accent, p.panel_bg)?;
+    let i = glass_panel(b, q, p)?;
     put_text(
         b,
         q.x + 2,
@@ -1385,7 +1418,7 @@ fn render_help_overlay(
     use ratatui::widgets::{Paragraph, Widget, Wrap};
 
     let q = popup(b.area, 76, 22)?;
-    let i = panel(b, q, p.accent, p.panel_bg)?;
+    let i = glass_panel(b, q, p)?;
     if i.width < 20 || i.height < 6 {
         return None;
     }
