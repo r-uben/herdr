@@ -14,6 +14,7 @@ pub(crate) enum ResolvedTokenKind {
     StateIcon,
     StateText(String),
     Index(String),
+    Logo(String),
     Machine(String),
     Workspace(String),
     Tab(String),
@@ -31,6 +32,7 @@ impl ResolvedTokenKind {
         match self {
             Self::StateText(value)
             | Self::Index(value)
+            | Self::Logo(value)
             | Self::Machine(value)
             | Self::Workspace(value)
             | Self::Tab(value)
@@ -116,6 +118,14 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::TerminalTitleStripped => context
                             .terminal_title_stripped
                             .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
+                        AgentSidebarToken::Custom(name) if name == "logo" => context
+                            .tokens
+                            .get(name)
+                            .cloned()
+                            .or_else(|| {
+                                default_agent_logo(context.canonical_agent).map(str::to_string)
+                            })
+                            .map(ResolvedTokenKind::Logo),
                         AgentSidebarToken::Custom(name) => context
                             .tokens
                             .get(name)
@@ -199,12 +209,29 @@ pub(crate) fn space_rows(
 pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
     if matches!(
         previous.kind,
-        ResolvedTokenKind::StateIcon | ResolvedTokenKind::Index(_)
+        ResolvedTokenKind::StateIcon | ResolvedTokenKind::Index(_) | ResolvedTokenKind::Logo(_)
     ) || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
     {
         " "
     } else {
         " · "
+    }
+}
+
+fn default_agent_logo(agent: Option<crate::detect::Agent>) -> Option<&'static str> {
+    use crate::detect::Agent;
+    // Official provider marks from the installed `ProviderMarks` font (Plane 16).
+    // Agents without an official mark return None rather than a stand-in glyph.
+    match agent? {
+        Agent::Claude => Some("\u{100000}"),
+        Agent::Codex => Some("\u{100002}"),
+        Agent::Grok => Some("\u{100003}"),
+        Agent::Gemini | Agent::Antigravity => Some("\u{100004}"),
+        Agent::Kimi => Some("\u{100006}"),
+        Agent::Cursor => Some("\u{100007}"),
+        Agent::GithubCopilot => Some("\u{100008}"),
+        Agent::Muse => Some("\u{100009}"),
+        _ => None,
     }
 }
 

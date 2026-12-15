@@ -350,6 +350,7 @@ pub(crate) fn render_sidebar(
         render_workspace_rows(
             buffer,
             rect,
+            0,
             status,
             config.status_indicators,
             entry,
@@ -705,6 +706,7 @@ pub(in crate::client::shell) fn workspace_rows(
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
+    extra_indent: u16,
     status: crate::api::schema::AgentStatus,
     indicators: crate::config::StatusIndicatorStyle,
     entry: &WorkspaceEntry,
@@ -720,7 +722,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
         if y >= area.bottom() {
             break;
         }
-        let mut x = area.x;
+        let mut x = area.x.saturating_add(extra_indent);
         if entry.indented {
             let prefix = if row_index == 0 {
                 if entry.last_child {

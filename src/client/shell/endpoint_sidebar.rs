@@ -263,6 +263,22 @@ pub(super) fn render_expanded(
             .fg(palette.overlay0)
             .add_modifier(Modifier::BOLD),
     );
+    if config.mouse_capture && workspace_area.width >= 15 && workspace_area.height > 0 {
+        let new_label = "+ new";
+        let new_width = new_label.len() as u16;
+        let new_x = workspace_area
+            .right()
+            .saturating_sub(new_width.saturating_add(1));
+        hits.new_workspace = Rect::new(new_x, workspace_area.y, new_width, 1);
+        put_text(
+            buffer,
+            new_x,
+            workspace_area.y,
+            new_width,
+            new_label,
+            Style::default().fg(palette.overlay0),
+        );
+    }
 
     let empty_collapsed_groups = HashSet::new();
 
@@ -462,19 +478,14 @@ pub(super) fn render_expanded(
                     break;
                 }
                 let rect = Rect::new(body.x, y, content_width, height);
-                let nested = Rect::new(
-                    rect.x.saturating_add(2),
-                    rect.y,
-                    rect.width.saturating_sub(2),
-                    rect.height,
-                );
                 let endpoint_active = &endpoint.endpoint_id == state.active_endpoint_id;
                 let selected = state.selected_workspace_id.is_some_and(|target| {
                     target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                 });
                 super::sidebar::render_workspace_rows(
                     buffer,
-                    nested,
+                    rect,
+                    1,
                     status,
                     config.status_indicators,
                     entry,
@@ -520,43 +531,6 @@ pub(super) fn render_expanded(
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
     }
 
-    let footer_y = workspace_area.bottom().saturating_sub(1);
-    if config.mouse_capture {
-        let label = format!(" new · {}", active_endpoint_label(state));
-        hits.new_workspace = Rect::new(
-            workspace_area.x,
-            footer_y,
-            display_width(&label).min(workspace_area.width),
-            u16::from(workspace_area.height > 0),
-        );
-        put_text(
-            buffer,
-            workspace_area.x,
-            footer_y,
-            workspace_area.width,
-            &label,
-            Style::default().fg(palette.overlay0),
-        );
-        let attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
-        let width = if attention { 8 } else { 6 }.min(workspace_area.width);
-        hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(width),
-            footer_y,
-            width,
-            1,
-        );
-        put_right_text(
-            buffer,
-            workspace_area,
-            footer_y,
-            if attention { "● menu" } else { "menu" },
-            Style::default().fg(if attention {
-                palette.accent
-            } else {
-                palette.overlay0
-            }),
-        );
-    }
     super::endpoint_agents::render_expanded(
         buffer,
         detail_area,
@@ -567,9 +541,46 @@ pub(super) fn render_expanded(
         state.agent_scroll,
         hits,
     );
+    let bottom_y = area.bottom().saturating_sub(1);
+    if config.mouse_capture && area.height > 0 && area.width > 3 {
+        let attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
+        let max_launcher = area.width.saturating_sub(3);
+        let launcher_width = if attention { 8 } else { 6 }.min(max_launcher);
+        hits.global_launcher = Rect::new(area.x.saturating_add(1), bottom_y, launcher_width, 1);
+        if attention {
+            let start_x = hits.global_launcher.right().saturating_sub(6);
+            put_text(
+                buffer,
+                start_x,
+                bottom_y,
+                2.min(launcher_width),
+                "● ",
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
+            put_text(
+                buffer,
+                start_x.saturating_add(2),
+                bottom_y,
+                4.min(launcher_width.saturating_sub(2)),
+                "menu",
+                Style::default().fg(palette.overlay0),
+            );
+        } else {
+            put_text(
+                buffer,
+                hits.global_launcher.x,
+                bottom_y,
+                launcher_width,
+                "menu",
+                Style::default().fg(palette.overlay0),
+            );
+        }
+    }
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
-        area.bottom().saturating_sub(1),
+        bottom_y,
         u16::from(area.width > 1),
         u16::from(area.height > 0),
     );
@@ -583,14 +594,6 @@ pub(super) fn render_expanded(
     );
 }
 
-fn active_endpoint_label<'a>(state: &'a ShellRenderState<'_>) -> &'a str {
-    state
-        .endpoints
-        .iter()
-        .find(|endpoint| &endpoint.endpoint_id == state.active_endpoint_id)
-        .map_or("Local", |endpoint| endpoint.label.as_str())
-}
-
 fn render_endpoint_row(
     buffer: &mut Buffer,
     rect: Rect,
@@ -600,9 +603,6 @@ fn render_endpoint_row(
     auth: &super::machine_diagnostics::MachineDiagnostics,
     palette: &Palette,
 ) -> Rect {
-    if highlighted {
-        buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
-    }
     let (glyph, state, color) = endpoint_status_presentation(endpoint.status, palette);
     let state = if endpoint.status == ClientEndpointStatus::Online {
         ""
@@ -616,38 +616,49 @@ fn render_endpoint_row(
     } else if endpoint.endpoint_id.is_local() {
         String::new()
     } else if state.is_empty() {
-        glyph.to_owned()
+        "·".to_owned()
     } else {
         format!("{glyph} {state}")
     };
     let signal_width = display_width(&signal).min(rect.width);
     put_text(
         buffer,
-        rect.x,
+        rect.x.saturating_add(1),
         rect.y,
-        rect.width.saturating_sub(signal_width.saturating_add(1)),
-        &format!(" {marker} {}", endpoint.label),
+        1.min(rect.width.saturating_sub(1)),
+        marker,
+        Style::default().fg(palette.overlay0),
+    );
+    put_text(
+        buffer,
+        rect.x.saturating_add(3),
+        rect.y,
+        rect.width.saturating_sub(signal_width.saturating_add(4)),
+        &endpoint.label,
         Style::default()
             .fg(
                 if matches!(endpoint.status, ClientEndpointStatus::Disabled) {
                     palette.overlay0
                 } else {
-                    palette.text
+                    palette.subtext0
                 },
             )
             .add_modifier(Modifier::BOLD),
     );
-    put_right_text(
-        buffer,
-        rect,
-        rect.y,
-        &signal,
-        auth.badge_style(endpoint, palette, Style::default().fg(color)),
-    );
-    Rect::new(
-        rect.right().saturating_sub(signal_width),
-        rect.y,
-        signal_width,
-        1,
-    )
+    let signal_x = rect.right().saturating_sub(signal_width.saturating_add(1));
+    if !signal.is_empty() {
+        put_text(
+            buffer,
+            signal_x,
+            rect.y,
+            signal_width,
+            &signal,
+            auth.badge_style(endpoint, palette, Style::default().fg(color)),
+        );
+    }
+    if highlighted {
+        crate::ui::paint_row_wash(buffer, rect, palette.active_row_bg, palette);
+        crate::ui::paint_active_edge(buffer, rect, palette);
+    }
+    Rect::new(signal_x, rect.y, signal_width, 1)
 }

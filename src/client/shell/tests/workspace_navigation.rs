@@ -184,8 +184,8 @@ fn navigation_highlights_only_the_preview_and_activates_on_enter() {
                 } else {
                     color
                 };
-                assert_eq!(buffer[(selected.x + 2, selected.y)].bg, color);
-                assert_ne!(buffer[(other.x + 2, other.y)].bg, color);
+                assert_eq!(buffer[(selected.x, selected.y)].bg, color);
+                assert_ne!(buffer[(other.x, other.y)].bg, color);
                 assert_eq!(
                     buffer[(focused.x + 2, focused.y)].bg,
                     if terminal_theme {

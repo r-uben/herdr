@@ -1004,10 +1004,10 @@ fn sidebar_renders_local_and_saved_ssh_endpoints_with_status() {
         .expect("remote machine row")
         .rect;
     let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
-    assert_ne!(buffer[(local.right() - 1, local.y)].symbol(), "●");
-    assert_eq!(buffer[(remote.right() - 1, remote.y)].symbol(), "●");
+    assert_ne!(buffer[(local.right() - 2, local.y)].symbol(), "·");
+    assert_eq!(buffer[(remote.right() - 2, remote.y)].symbol(), "·");
     assert_eq!(
-        buffer[(remote.right() - 1, remote.y)].fg,
+        buffer[(remote.right() - 2, remote.y)].fg,
         state.config.palette.green
     );
 

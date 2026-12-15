@@ -1,4 +1,4 @@
-use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 use super::Palette;
 
@@ -82,21 +82,14 @@ pub(super) fn render_list_scrollbar(
     metrics: crate::pane::ScrollMetrics,
     palette: &Palette,
 ) {
-    let Some(thumb) = crate::ui::scrollbar_thumb(metrics, track) else {
-        return;
-    };
-    for row in track.y..track.bottom() {
-        if let Some(cell) = buffer.cell_mut((track.x, row)) {
-            cell.set_symbol("▕")
-                .set_style(Style::default().fg(palette.surface_dim));
-        }
-    }
-    for row in thumb.top..thumb.top.saturating_add(thumb.len) {
-        if let Some(cell) = buffer.cell_mut((track.x, row)) {
-            cell.set_symbol("▕")
-                .set_style(Style::default().fg(palette.overlay0));
-        }
-    }
+    crate::ui::render_scrollbar_buffer(
+        buffer,
+        metrics,
+        track,
+        palette.surface_dim,
+        palette.overlay0,
+        "│",
+    );
 }
 
 #[cfg(test)]

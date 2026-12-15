@@ -139,25 +139,71 @@ pub(crate) fn render_scrollbar_buffer(
     track: Rect,
     track_color: Color,
     thumb_color: Color,
-    thumb_symbol: &str,
+    _thumb_symbol: &str,
 ) {
-    if metrics.max_offset_from_bottom == 0 {
+    render_smooth_scrollbar(buffer, metrics, track, track_color, thumb_color);
+}
+
+/// Render a smooth half-cell hairline scrollbar (`│` / `╷` / `╵`) with an
+/// invisible track so it never clashes with adjacent pane or sidebar dividers.
+pub(crate) fn render_smooth_scrollbar(
+    buffer: &mut Buffer,
+    metrics: crate::pane::ScrollMetrics,
+    track: Rect,
+    track_color: Color,
+    thumb_color: Color,
+) {
+    if metrics.max_offset_from_bottom == 0 || track.height == 0 {
         return;
     }
 
-    let Some(thumb) = scrollbar_thumb(metrics, track) else {
+    let track_half_rows = (track.height as usize) * 2;
+    let total_rows = metrics.max_offset_from_bottom + metrics.viewport_rows;
+    if total_rows == 0 {
         return;
+    }
+
+    let thumb_half_len = ((metrics.viewport_rows * track_half_rows) as f32 / total_rows as f32)
+        .round()
+        .max(2.0)
+        .min(track_half_rows as f32) as usize;
+    let max_half_top = track_half_rows.saturating_sub(thumb_half_len);
+    let scrolled_from_top = metrics
+        .max_offset_from_bottom
+        .saturating_sub(metrics.offset_from_bottom);
+    let thumb_half_top = if max_half_top == 0 || metrics.max_offset_from_bottom == 0 {
+        0
+    } else {
+        ((scrolled_from_top * max_half_top) as f32 / metrics.max_offset_from_bottom as f32)
+            .round()
+            .clamp(0.0, max_half_top as f32) as usize
     };
+    let thumb_half_end = thumb_half_top + thumb_half_len;
 
-    for y in track.y..track.y + track.height {
-        let cell = &mut buffer[(track.x, y)];
-        cell.set_symbol("▕");
-        cell.set_style(Style::default().fg(track_color));
-    }
-    for y in thumb.top..thumb.top + thumb.len {
-        let cell = &mut buffer[(track.x, y)];
-        cell.set_symbol(thumb_symbol);
-        cell.set_style(Style::default().fg(thumb_color));
+    for i in 0..track.height as usize {
+        let y = track.y + i as u16;
+        let top_covered = 2 * i >= thumb_half_top && 2 * i < thumb_half_end;
+        let bot_covered = 2 * i + 1 >= thumb_half_top && 2 * i + 1 < thumb_half_end;
+        if let Some(cell) = buffer.cell_mut((track.x, y)) {
+            match (top_covered, bot_covered) {
+                (true, true) => {
+                    cell.set_symbol("│")
+                        .set_style(Style::default().fg(thumb_color));
+                }
+                (false, true) => {
+                    cell.set_symbol("╷")
+                        .set_style(Style::default().fg(thumb_color));
+                }
+                (true, false) => {
+                    cell.set_symbol("╵")
+                        .set_style(Style::default().fg(thumb_color));
+                }
+                (false, false) => {
+                    cell.set_symbol(" ")
+                        .set_style(Style::default().fg(track_color));
+                }
+            }
+        }
     }
 }
 
@@ -168,19 +214,12 @@ pub(crate) fn render_pane_scrollbar_buffer(
     palette: &crate::app::state::Palette,
     focused: bool,
 ) {
-    let (track_color, thumb_color, thumb_symbol) = if focused {
-        (palette.overlay0, palette.overlay1, "▐")
+    let (track_color, thumb_color) = if focused {
+        (palette.overlay0, palette.overlay1)
     } else {
-        (palette.surface_dim, palette.overlay0, "▕")
+        (palette.surface_dim, palette.overlay0)
     };
-    render_scrollbar_buffer(
-        buffer,
-        metrics,
-        track,
-        track_color,
-        thumb_color,
-        thumb_symbol,
-    );
+    render_smooth_scrollbar(buffer, metrics, track, track_color, thumb_color);
 }
 
 pub(super) fn render_pane_scrollbar(
