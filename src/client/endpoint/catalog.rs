@@ -370,6 +370,16 @@ pub(super) fn store_private_json(
         .map_err(|error| format!("failed to persist {description} directory: {error}"))
 }
 
+// Fork: every saved machine opens the remote session named like the local one, so
+// spaces opened from one local session never appear in another. The saved session is
+// kept on disk unchanged; only the live client and `--machine` CLI calls are redirected.
+pub(crate) fn follow_local_session(profiles: &mut [SavedSshEndpoint], local: Option<&str>) {
+    let session = local.unwrap_or(crate::session::DEFAULT_SESSION_NAME);
+    for profile in profiles {
+        profile.session = session.to_owned();
+    }
+}
+
 pub(crate) fn catalog_path() -> PathBuf {
     crate::config::state_dir()
         .join("client")
@@ -393,6 +403,41 @@ mod tests {
                 std::process::id()
             ))
             .join("endpoints.json")
+    }
+
+    #[test]
+    fn follow_local_session_maps_every_machine_to_the_local_session_without_mutating_disk() {
+        let path = path("follow-local-session");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let mut saved = EndpointCatalog::default();
+        saved.add_ssh("mini", "mini", "default").unwrap();
+        saved.add_ssh("mbp2019", "mbp2019-run", "research").unwrap();
+        saved.add_ssh("imac", "imac-run", "default").unwrap();
+        saved.store_to_path(&path).unwrap();
+
+        let mut live = EndpointCatalog::load_from_path(&path).unwrap();
+        follow_local_session(&mut live.ssh, Some("research"));
+        assert!(live.ssh.iter().all(|profile| profile.session == "research"));
+        follow_local_session(&mut live.ssh, Some("tools"));
+        assert!(live.ssh.iter().all(|profile| profile.session == "tools"));
+        follow_local_session(&mut live.ssh, None);
+        assert!(live.ssh.iter().all(|profile| profile.session == "default"));
+
+        // On-disk saved profiles remain untouched.
+        let reloaded = EndpointCatalog::load_from_path(&path).unwrap();
+        assert_eq!(
+            reloaded
+                .ssh
+                .iter()
+                .map(|p| (p.label.as_str(), p.session.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("mini", "default"),
+                ("mbp2019", "research"),
+                ("imac", "default"),
+            ]
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

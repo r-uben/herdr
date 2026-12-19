@@ -1,5 +1,15 @@
 use super::*;
 
+fn scope_reloaded_profiles(
+    loaded: Result<Vec<endpoint::SavedSshEndpoint>, String>,
+    local_session: Option<&str>,
+) -> Result<Vec<endpoint::SavedSshEndpoint>, String> {
+    loaded.map(|mut profiles| {
+        endpoint::follow_local_session(&mut profiles, local_session);
+        profiles
+    })
+}
+
 pub(super) fn watch_profiles(
     event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
     should_quit: Arc<AtomicBool>,
@@ -8,7 +18,10 @@ pub(super) fn watch_profiles(
     std::thread::spawn(move || {
         let mut previous = None;
         while !should_quit.load(Ordering::Acquire) {
-            let current = endpoint::EndpointCatalog::load_profiles();
+            let current = scope_reloaded_profiles(
+                endpoint::EndpointCatalog::load_profiles(),
+                crate::session::active_name().as_deref(),
+            );
             if previous.as_ref() != Some(&current) {
                 previous = Some(current.clone());
                 if event_tx
@@ -238,5 +251,23 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn catalog_reload_follows_local_session_with_default_fallback() {
+        let saved = vec![
+            endpoint::SavedSshEndpoint::new("mini", "mini", "default").unwrap(),
+            endpoint::SavedSshEndpoint::new("mbp2019", "mbp2019-run", "research").unwrap(),
+            endpoint::SavedSshEndpoint::new("imac", "imac-run", "default").unwrap(),
+        ];
+
+        let research = scope_reloaded_profiles(Ok(saved.clone()), Some("research")).unwrap();
+        assert!(research.iter().all(|p| p.session == "research"));
+
+        let tools = scope_reloaded_profiles(Ok(saved.clone()), Some("tools")).unwrap();
+        assert!(tools.iter().all(|p| p.session == "tools"));
+
+        let fallback = scope_reloaded_profiles(Ok(saved), None).unwrap();
+        assert!(fallback.iter().all(|p| p.session == "default"));
     }
 }

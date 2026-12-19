@@ -1044,3 +1044,36 @@ fn terminal_control_scroll_command_maps_to_attach_scroll() {
     assert_eq!(direction, AttachScrollDirection::Up);
     assert_eq!(lines, 3);
 }
+
+#[test]
+fn initial_endpoint_catalog_follows_local_session_with_default_fallback() {
+    let saved = || {
+        let mut catalog = endpoint::EndpointCatalog::default();
+        catalog.add_ssh("mini", "mini", "default").unwrap();
+        catalog
+            .add_ssh("mbp2019", "mbp2019-run", "research")
+            .unwrap();
+        catalog.add_ssh("imac", "imac-run", "default").unwrap();
+        Ok(catalog)
+    };
+
+    let research = load_initial_endpoint_catalog(true, false, Some("research"), saved);
+    assert_eq!(
+        research
+            .ssh
+            .iter()
+            .map(|p| (p.label.as_str(), p.session.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("mini", "research"),
+            ("mbp2019", "research"),
+            ("imac", "research"),
+        ]
+    );
+
+    let tools = load_initial_endpoint_catalog(true, false, Some("tools"), saved);
+    assert!(tools.ssh.iter().all(|p| p.session == "tools"));
+
+    let fallback = load_initial_endpoint_catalog(true, false, None, saved);
+    assert!(fallback.ssh.iter().all(|p| p.session == "default"));
+}

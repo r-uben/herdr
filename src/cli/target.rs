@@ -38,8 +38,12 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
             return Ok(super::CommandOutcome::Handled(0));
         }
         let profiles = EndpointCatalog::load_profiles().map_err(io::Error::other)?;
-        let profile = match resolve_machine(&profiles, &selector) {
-            Ok(profile) => profile.clone(),
+        let profile = match resolve_machine_for_session(
+            &profiles,
+            &selector,
+            crate::session::active_name().as_deref(),
+        ) {
+            Ok(profile) => profile,
             Err(error) => return usage_error(error),
         };
         let _scope = TARGET.with(|target| {
@@ -52,6 +56,16 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
         });
         super::maybe_run(&args)
     })())
+}
+
+fn resolve_machine_for_session(
+    profiles: &[SavedSshEndpoint],
+    selector: &str,
+    local_session: Option<&str>,
+) -> Result<SavedSshEndpoint, String> {
+    let mut scoped = profiles.to_vec();
+    crate::client::endpoint::follow_local_session(&mut scoped, local_session);
+    resolve_machine(&scoped, selector).cloned()
 }
 
 fn usage_error(error: String) -> io::Result<super::CommandOutcome> {
@@ -472,5 +486,39 @@ mod tests {
             input.extend(args(command));
             assert!(validate_machine_command(&input).is_ok(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn machine_cli_resolution_follows_local_session_with_default_fallback() {
+        let profiles = vec![
+            SavedSshEndpoint::new("mini", "mini", "default").unwrap(),
+            SavedSshEndpoint::new("mbp2019", "mbp2019-run", "research").unwrap(),
+            SavedSshEndpoint::new("imac", "imac-run", "default").unwrap(),
+        ];
+
+        for name in ["mini", "mbp2019", "imac"] {
+            assert_eq!(
+                resolve_machine_for_session(&profiles, name, Some("research"))
+                    .unwrap()
+                    .session,
+                "research"
+            );
+            assert_eq!(
+                resolve_machine_for_session(&profiles, name, Some("tools"))
+                    .unwrap()
+                    .session,
+                "tools"
+            );
+            assert_eq!(
+                resolve_machine_for_session(&profiles, name, None)
+                    .unwrap()
+                    .session,
+                "default"
+            );
+        }
+        // Saved profiles remain untouched in memory.
+        assert_eq!(profiles[0].session, "default");
+        assert_eq!(profiles[1].session, "research");
+        assert_eq!(profiles[2].session, "default");
     }
 }

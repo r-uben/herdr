@@ -232,14 +232,12 @@ fn run_client_with_mode(
     crate::logging::startup("client");
     info!(path = %socket_path.display(), "{log_message}");
 
-    let endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
-        endpoint::EndpointCatalog::load().unwrap_or_else(|error| {
-            warn!(%error, "saved SSH endpoint catalog is unavailable");
-            endpoint::EndpointCatalog::default()
-        })
-    } else {
-        endpoint::EndpointCatalog::default()
-    };
+    let endpoint_catalog = load_initial_endpoint_catalog(
+        client_rendered_shell,
+        is_remote_client_process(),
+        crate::session::active_name().as_deref(),
+        endpoint::EndpointCatalog::load,
+    );
     let federated = endpoint_catalog.has_enabled_ssh();
 
     let initial_stream = match crate::ipc::connect_local_stream(&socket_path) {
@@ -2385,6 +2383,24 @@ async fn run_client_loop(
     let _ = io::stdout().flush();
 
     Ok(())
+}
+
+fn load_initial_endpoint_catalog(
+    client_rendered_shell: bool,
+    is_remote: bool,
+    local_session: Option<&str>,
+    load: impl FnOnce() -> Result<endpoint::EndpointCatalog, String>,
+) -> endpoint::EndpointCatalog {
+    let mut endpoint_catalog = if client_rendered_shell && !is_remote {
+        load().unwrap_or_else(|error| {
+            warn!(%error, "saved SSH endpoint catalog is unavailable");
+            endpoint::EndpointCatalog::default()
+        })
+    } else {
+        endpoint::EndpointCatalog::default()
+    };
+    endpoint::follow_local_session(&mut endpoint_catalog.ssh, local_session);
+    endpoint_catalog
 }
 
 #[cfg(test)]
