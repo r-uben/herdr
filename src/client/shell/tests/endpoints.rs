@@ -2540,7 +2540,10 @@ fn navigator_uses_machine_parents_only_for_federated_clients() {
             .take(expected.chars().count())
             .map(|cell| cell.symbol.as_str())
             .collect::<String>();
-        assert_eq!(prefix, expected, "{target:?}");
+        let normalized = prefix
+            .strip_prefix('▎')
+            .map_or(prefix.clone(), |rest| format!(" {rest}"));
+        assert_eq!(normalized, expected, "{target:?}");
     }
 
     let mut local = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));

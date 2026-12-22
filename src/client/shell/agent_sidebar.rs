@@ -97,14 +97,16 @@ pub(super) fn render_agent_panel_header(
     if area.height == 0 {
         return false;
     }
-    put_text(
-        buffer,
-        area.x,
-        area.y,
-        area.width,
-        &"─".repeat(area.width as usize),
-        Style::default().fg(config.palette.surface_dim),
-    );
+    if area.width > 2 {
+        put_text(
+            buffer,
+            area.x.saturating_add(1),
+            area.y,
+            area.width.saturating_sub(2),
+            &"─".repeat(area.width.saturating_sub(2) as usize),
+            Style::default().fg(config.palette.surface_dim),
+        );
+    }
     if area.height < 2 {
         return false;
     }
@@ -352,17 +354,37 @@ pub(super) fn render_agent_row(
     let gutter = crate::ui::SIDEBAR_ROW_GUTTER;
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
         let extra_indent = if index == 0 { 0usize } else { 2usize };
+        let trailing_device = if tokens.len() > 1 {
+            match tokens.last() {
+                Some(crate::ui::ResolvedToken {
+                    kind: crate::ui::ResolvedTokenKind::Device(label),
+                    style,
+                }) => Some((label.as_str(), *style)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let left_tokens = if trailing_device.is_some() {
+            &tokens[..tokens.len() - 1]
+        } else {
+            &tokens[..]
+        };
         let mut spans = if extra_indent > 0 {
             vec![ratatui::text::Span::raw(" ".repeat(extra_indent))]
         } else {
             Vec::new()
         };
-        let text_width = rect
+        let right_reserve = trailing_device
+            .map(|(label, _)| display_width(label).saturating_add(2))
+            .unwrap_or(0);
+        let text_width = (rect
             .width
             .saturating_sub(gutter)
-            .saturating_sub(extra_indent as u16) as usize;
+            .saturating_sub(extra_indent as u16) as usize)
+            .saturating_sub(right_reserve);
         spans.extend(crate::ui::resolved_token_spans(
-            tokens,
+            left_tokens,
             icon,
             status_style,
             name_style,
@@ -371,15 +393,27 @@ pub(super) fn render_agent_row(
             palette,
             text_width,
         ));
+        let row_y = rect.y + index as u16;
         Paragraph::new(Line::from(spans)).render(
             Rect::new(
                 rect.x.saturating_add(gutter),
-                rect.y + index as u16,
+                row_y,
                 rect.width.saturating_sub(gutter),
                 1,
             ),
             buffer,
         );
+        if let Some((label, token_style)) = trailing_device {
+            let tag_w = display_width(label).min(rect.width.saturating_sub(gutter) as usize) as u16;
+            if tag_w > 0 && rect.width > tag_w.saturating_add(gutter + 1) {
+                let mut tag_style = secondary;
+                if let Some(fg) = token_style.fg {
+                    tag_style = tag_style.fg(fg.ratatui());
+                }
+                let tag_x = rect.right().saturating_sub(tag_w.saturating_add(1));
+                put_text(buffer, tag_x, row_y, tag_w, label, tag_style);
+            }
+        }
     }
     if row.focused {
         crate::ui::paint_row_wash(buffer, rect, palette.active_row_bg, palette);

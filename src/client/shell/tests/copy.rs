@@ -1027,9 +1027,10 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     };
     let visible = visible_rows(&mut state, 30);
     assert_eq!(visible.len(), 7);
-    for (row, prefix) in visible
-        .iter()
-        .zip([" client", " ├─ ", " ├─ ", " ├─ ", " └─ ", " second", " └─ "])
+    for (row, prefix) in
+        visible
+            .iter()
+            .zip([" client", "▎├─ ", " ├─ ", " ├─ ", " └─ ", " second", " └─ "])
     {
         assert!(
             row.starts_with(prefix),
@@ -1061,7 +1062,7 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     let visible = visible_rows(&mut state, 11);
     assert_eq!(visible.len(), 2);
     assert!(visible.iter().any(|row| row.contains("editor · shell · 2")));
-    assert!(visible[0].starts_with(" ├─ "));
+    assert!(visible[0].starts_with("▎├─ "));
     assert!(visible[1].starts_with(" ├─ "));
 
     // Filtering retains the section and the exact split destination.
@@ -1072,7 +1073,7 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     navigator.scroll = 0;
     let visible = visible_rows(&mut state, 30);
     assert_eq!(visible.len(), 2);
-    assert!(visible[1].starts_with(" └─ "));
+    assert!(visible[1].starts_with("▎└─ "));
     assert!(visible.iter().any(|row| row.contains("editor · shell · 2")));
     assert!(visible.iter().all(|row| !row.contains("second")));
 }

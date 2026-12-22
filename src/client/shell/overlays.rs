@@ -1140,9 +1140,14 @@ fn render_navigator_overlay(
                 })
                 .add_modifier(Modifier::DIM)
         } else if ix == selected {
+            let hover_bg = if p.active_row_bg != ratatui::style::Color::Reset {
+                p.active_row_bg
+            } else {
+                p.surface0
+            };
             Style::default()
-                .fg(p.accent_foreground())
-                .bg(p.accent)
+                .fg(p.text)
+                .bg(hover_bg)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
@@ -1214,10 +1219,12 @@ fn render_navigator_overlay(
         }
         if let Some(status) = r.status {
             let prefix = format!("{indent}{current}");
-            let status_style = if r.stale || ix == selected {
+            let status_style = if r.stale {
                 st
             } else {
-                Style::default().fg(status_color(status, p)).bg(p.panel_bg)
+                Style::default()
+                    .fg(status_color(status, p))
+                    .bg(st.bg.unwrap_or(p.panel_bg))
             };
             put_text(
                 b,
@@ -1227,11 +1234,7 @@ fn render_navigator_overlay(
                 status_dot(status),
                 status_style,
             );
-            let meta_style = if r.stale || ix == selected {
-                st
-            } else {
-                st.fg(p.overlay0)
-            };
+            let meta_style = if r.stale { st } else { st.fg(p.overlay0) };
             if columns > 0 {
                 put_text(
                     b,
@@ -1293,6 +1296,15 @@ fn render_navigator_overlay(
                 1,
             );
             put_right_text(b, meta, rect.y, &r.meta, st)
+        }
+        if !r.stale && ix == selected {
+            let hover_bg = if p.active_row_bg != ratatui::style::Color::Reset {
+                p.active_row_bg
+            } else {
+                p.surface0
+            };
+            crate::ui::paint_row_wash(b, rect, hover_bg, p);
+            crate::ui::paint_active_edge(b, rect, p);
         }
     }
     if let Some(track) = scrollbar {

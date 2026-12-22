@@ -15,6 +15,7 @@ pub(crate) enum ResolvedTokenKind {
     StateText(String),
     Index(String),
     Logo(String),
+    Device(String),
     Machine(String),
     Workspace(String),
     Tab(String),
@@ -33,6 +34,7 @@ impl ResolvedTokenKind {
             Self::StateText(value)
             | Self::Index(value)
             | Self::Logo(value)
+            | Self::Device(value)
             | Self::Machine(value)
             | Self::Workspace(value)
             | Self::Tab(value)
@@ -126,6 +128,11 @@ pub(crate) fn agent_rows(
                                 default_agent_logo(context.canonical_agent).map(str::to_string)
                             })
                             .map(ResolvedTokenKind::Logo),
+                        AgentSidebarToken::Custom(name) if name == "device" => context
+                            .tokens
+                            .get(name)
+                            .cloned()
+                            .map(ResolvedTokenKind::Device),
                         AgentSidebarToken::Custom(name) => context
                             .tokens
                             .get(name)

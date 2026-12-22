@@ -79,7 +79,7 @@ pub(crate) fn render_tab_bar(
                 } else {
                     palette.overlay0
                 })
-                .bg(palette.surface0),
+                .bg(palette.panel_bg),
         );
         x = hits.tab_scroll_left.right();
         content
@@ -177,7 +177,7 @@ pub(crate) fn render_tab_bar(
                 } else {
                     palette.overlay0
                 })
-                .bg(palette.surface0),
+                .bg(palette.panel_bg),
         );
         hits.new_tab = Rect::new(
             hits.tab_scroll_right.right(),

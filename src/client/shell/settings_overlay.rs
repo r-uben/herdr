@@ -2,9 +2,14 @@ use super::*;
 
 fn choice_style(selected: bool, palette: &Palette) -> Style {
     if selected {
+        let bg = if palette.active_row_bg != ratatui::style::Color::Reset {
+            palette.active_row_bg
+        } else {
+            palette.surface0
+        };
         Style::default()
-            .fg(palette.accent_foreground())
-            .bg(palette.accent)
+            .fg(palette.text)
+            .bg(bg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(palette.text).bg(palette.panel_bg)
@@ -21,16 +26,24 @@ fn draw_choice(
 ) {
     let style = choice_style(selected, palette);
     buffer.set_style(rect, style);
-    let marker = if selected { "▸" } else { " " };
     let current = if current { " ✓" } else { "" };
     put_text(
         buffer,
-        rect.x,
+        rect.x.saturating_add(1),
         rect.y,
-        rect.width,
-        &format!(" {marker} {label}{current}"),
+        rect.width.saturating_sub(1),
+        &format!(" {label}{current}"),
         style,
     );
+    if selected {
+        let bg = if palette.active_row_bg != ratatui::style::Color::Reset {
+            palette.active_row_bg
+        } else {
+            palette.surface0
+        };
+        crate::ui::paint_row_wash(buffer, rect, bg, palette);
+        crate::ui::paint_active_edge(buffer, rect, palette);
+    }
 }
 
 pub(super) fn render_settings_overlay(
