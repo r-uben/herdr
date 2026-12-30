@@ -148,6 +148,7 @@ pub struct TerminalState {
     agent_name_owner: Option<AgentNameOwner>,
     managed_agent: Option<ManagedAgent>,
     codex_prompt_ready: bool,
+    pub detected_model: Option<String>,
     managed_agent_launch_session: Option<crate::agent_resume::PersistedAgentSession>,
     hook_report_sequences: HashMap<String, u64>,
     suppressed_full_lifecycle_hook_reports: HashMap<String, SuppressedFullLifecycleHookReport>,
@@ -191,6 +192,7 @@ impl TerminalState {
             agent_name_owner: None,
             managed_agent: None,
             codex_prompt_ready: false,
+            detected_model: None,
             managed_agent_launch_session: None,
             hook_report_sequences: HashMap::new(),
             suppressed_full_lifecycle_hook_reports: HashMap::new(),
@@ -579,6 +581,9 @@ impl TerminalState {
                     != self.current_session_identity_for_persistence(),
                 agent_released: false,
             };
+        }
+        if process_exited || replacement_process_detected || agent != previous_detected_agent {
+            self.detected_model = None;
         }
         self.detected_agent = if program_exited { None } else { agent };
         if process_exited || agent != Some(Agent::Codex) || fallback_state == AgentState::Blocked {
@@ -2363,6 +2368,51 @@ impl TerminalState {
         Some(TerminalStateMutation::default())
     }
 
+    pub fn observe_detected_model(&mut self, agent: Agent, model: String) -> bool {
+        let current_agent = self
+            .effective_known_agent()
+            .or(self.detected_agent)
+            .or_else(|| self.managed_agent_kind());
+        if current_agent != Some(agent) || self.recent_agent_process_exit.is_some() {
+            return false;
+        }
+        if self.detected_model.as_deref() == Some(model.as_str()) {
+            return false;
+        }
+        self.detected_model = Some(model);
+        self.revision = self.revision.saturating_add(1);
+        true
+    }
+
+    pub fn effective_model(&self) -> Option<String> {
+        if !self.is_agent_terminal() && self.managed_agent_kind().is_none() {
+            return None;
+        }
+        if let Some(explicit) = self.metadata_tokens.values().get("model").cloned() {
+            return Some(explicit);
+        }
+        if let Some(detected) = self.detected_model.clone() {
+            return Some(detected);
+        }
+        let known_agent = self
+            .effective_known_agent()
+            .or(self.detected_agent)
+            .or_else(|| self.managed_agent_kind());
+        self.launch_argv
+            .as_deref()
+            .and_then(|argv| crate::detect::model::detect_model_from_argv(known_agent, argv))
+    }
+
+    pub fn effective_tokens(&self) -> HashMap<String, String> {
+        let mut tokens = self.metadata_tokens.values();
+        if !tokens.contains_key("model") {
+            if let Some(model) = self.effective_model() {
+                tokens.insert("model".to_string(), model);
+            }
+        }
+        tokens
+    }
+
     pub fn managed_agent_kind(&self) -> Option<Agent> {
         self.managed_agent.map(|managed| managed.kind)
     }
@@ -2510,6 +2560,7 @@ impl TerminalState {
         self.suppressed_full_lifecycle_hook_reports.clear();
         self.stale_full_lifecycle_hook_sessions.clear();
         self.state = AgentState::Unknown;
+        self.detected_model = None;
         self.last_agent_state_change_seq = None;
         self.last_agent_completion_seq = None;
         self.launch_argv = None;
@@ -2594,6 +2645,11 @@ impl TerminalState {
         };
         let agent_label = self.effective_agent_label().map(str::to_string);
         let known_agent = self.effective_known_agent();
+        if known_agent.is_none()
+            || (previous_known_agent.is_some() && previous_known_agent != known_agent)
+        {
+            self.detected_model = None;
+        }
 
         let presentation = self.effective_presentation_for_state_at(state, now);
         self.clear_expiry_pending_for_hidden_metadata();
@@ -6732,5 +6788,39 @@ mod tests {
             terminal.hook_authority.as_ref().unwrap().source,
             "custom:pi"
         );
+    }
+
+    #[test]
+    fn effective_tokens_projects_detected_and_argv_model_until_agent_exits() {
+        let mut terminal = test_terminal();
+        terminal.launch_argv = Some(vec![
+            "codex".into(),
+            "-m".into(),
+            "gpt-5.4".into(),
+            "--full-auto".into(),
+        ]);
+        // Plain shell before agent acquisition does not emit a model token.
+        assert!(!terminal.effective_tokens().contains_key("model"));
+
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        assert_eq!(
+            terminal.effective_tokens().get("model").map(String::as_str),
+            Some("gpt-5.4")
+        );
+
+        // Live screen footer overrides initial argv model (e.g. after `/model`).
+        assert!(terminal.observe_detected_model(Agent::Codex, "GPT-6.2 Astra xhigh".into()));
+        assert!(!terminal.observe_detected_model(Agent::Codex, "GPT-6.2 Astra xhigh".into()));
+        // Wrong agent tag is ignored.
+        assert!(!terminal.observe_detected_model(Agent::Claude, "opus 5.5".into()));
+        assert_eq!(
+            terminal.effective_tokens().get("model").map(String::as_str),
+            Some("GPT-6.2 Astra xhigh")
+        );
+
+        // Exiting back to shell clears detected_model and hides the model token.
+        terminal.set_detected_state(None, AgentState::Unknown);
+        assert_eq!(terminal.detected_model, None);
+        assert!(!terminal.effective_tokens().contains_key("model"));
     }
 }

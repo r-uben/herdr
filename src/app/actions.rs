@@ -1466,6 +1466,14 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::AgentModelObserved {
+                pane_id,
+                agent,
+                model,
+            } => {
+                let _ = self.observe_agent_model(pane_id, agent, model);
+                Vec::new()
+            }
             AppEvent::StateChanged {
                 pane_id,
                 agent,
@@ -1691,6 +1699,26 @@ impl AppState {
             AppEvent::TabBarCommandFinished { .. } => Vec::new(),
             AppEvent::PluginCommandFinished { .. } => Vec::new(),
         }
+    }
+
+    pub(crate) fn observe_agent_model(
+        &mut self,
+        pane_id: PaneId,
+        agent: Agent,
+        model: String,
+    ) -> Option<usize> {
+        let ws_idx = self
+            .workspaces
+            .iter()
+            .position(|ws| ws.pane_state(pane_id).is_some())?;
+        let terminal_id = self.workspaces[ws_idx]
+            .pane_state(pane_id)?
+            .attached_terminal_id
+            .clone();
+        let terminal = self.terminals.get_mut(&terminal_id)?;
+        terminal
+            .observe_detected_model(agent, model)
+            .then_some(ws_idx)
     }
 
     fn update_terminal_state<F>(&mut self, pane_id: PaneId, update: F) -> Option<PaneStateUpdate>

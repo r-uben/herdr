@@ -5,6 +5,7 @@
 
 pub mod manifest;
 pub mod manifest_update;
+pub mod model;
 
 /// The detected state of a terminal pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -75,6 +76,21 @@ pub enum Agent {
 }
 
 impl Agent {
+    pub fn to_atomic_tag(agent: Option<Self>) -> u8 {
+        match agent {
+            None => 0,
+            Some(agent) => Self::ALL
+                .iter()
+                .position(|candidate| *candidate == agent)
+                .map_or(0, |idx| (idx + 1) as u8),
+        }
+    }
+
+    pub fn from_atomic_tag(tag: u8) -> Option<Self> {
+        tag.checked_sub(1)
+            .and_then(|idx| Self::ALL.get(usize::from(idx)).copied())
+    }
+
     pub const ALL: [Self; 24] = [
         Self::Pi,
         Self::Claude,

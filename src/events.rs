@@ -91,6 +91,12 @@ pub enum AppEvent {
     },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
+    /// Syntactic model extraction observed an active model label on the pane footer.
+    AgentModelObserved {
+        pane_id: PaneId,
+        agent: Agent,
+        model: String,
+    },
     /// Fallback detector state changed in a pane.
     StateChanged {
         pane_id: PaneId,

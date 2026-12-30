@@ -50,6 +50,11 @@ impl App {
                 self.handle_internal_event(ev);
                 false
             }
+            AppEvent::AgentModelObserved {
+                pane_id,
+                agent,
+                model,
+            } => self.handle_agent_model_observed(pane_id, agent, model),
             ev => {
                 self.handle_internal_event(ev);
                 true
@@ -82,6 +87,21 @@ impl App {
         changed
     }
 
+    fn handle_agent_model_observed(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        agent: crate::detect::Agent,
+        model: String,
+    ) -> bool {
+        let Some(ws_idx) = self.state.observe_agent_model(pane_id, agent, model) else {
+            return false;
+        };
+        self.render_dirty.request_generic();
+        self.render_notify.notify_one();
+        self.emit_pane_updated(ws_idx, pane_id);
+        true
+    }
+
     pub(crate) fn handle_internal_event(&mut self, ev: AppEvent) {
         let _ = self.handle_internal_event_with_pane_updates(ev);
     }
@@ -111,6 +131,16 @@ impl App {
             &ev,
             AppEvent::TerminalBell { .. } | AppEvent::ClipboardWrite { .. }
         ) {
+            return Vec::new();
+        }
+
+        if let AppEvent::AgentModelObserved {
+            pane_id,
+            agent,
+            model,
+        } = ev
+        {
+            let _ = self.handle_agent_model_observed(pane_id, agent, model);
             return Vec::new();
         }
 

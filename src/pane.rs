@@ -336,6 +336,131 @@ async fn publish_codex_prompt_observation(
     }
 }
 
+const MODEL_RECHECK_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[derive(Default)]
+struct AgentModelObserver {
+    last_agent: Option<Agent>,
+    last_model: Option<String>,
+    last_scan_seq: Option<u64>,
+    last_scan_at: Option<std::time::Instant>,
+}
+
+impl AgentModelObserver {
+    fn reset(&mut self) {
+        self.last_model = None;
+        self.last_scan_seq = None;
+        self.last_scan_at = None;
+    }
+
+    fn should_scan(
+        &mut self,
+        agent: Option<Agent>,
+        process_exited: bool,
+        current_detection_seq: Option<u64>,
+        now: std::time::Instant,
+    ) -> Option<(Agent, u64)> {
+        if process_exited || agent.is_none() {
+            if self.last_agent != agent {
+                self.last_agent = agent;
+                self.reset();
+            }
+            return None;
+        }
+        let agent = agent?;
+        if self.last_agent != Some(agent) {
+            self.last_agent = Some(agent);
+            self.reset();
+        }
+        let seq = current_detection_seq?;
+        if self.last_scan_seq == Some(seq) {
+            return None;
+        }
+        if self.last_model.is_some()
+            && self
+                .last_scan_at
+                .is_some_and(|last| now.duration_since(last) < MODEL_RECHECK_MIN_INTERVAL)
+        {
+            return None;
+        }
+        Some((agent, seq))
+    }
+
+    async fn publish_if_changed(
+        &mut self,
+        state_events: &mpsc::Sender<AppEvent>,
+        pane_id: PaneId,
+        agent: Agent,
+        seq: u64,
+        now: std::time::Instant,
+        content: &str,
+    ) {
+        self.last_scan_seq = Some(seq);
+        self.last_scan_at = Some(now);
+        let Some(model) = crate::detect::model::detect_model_from_screen(agent, content) else {
+            return;
+        };
+        if self.last_model.as_deref() == Some(model.as_str()) {
+            return;
+        }
+        self.last_model = Some(model.clone());
+        if let Err(err) = state_events
+            .send(AppEvent::AgentModelObserved {
+                pane_id,
+                agent,
+                model,
+            })
+            .await
+        {
+            warn!(pane = pane_id.raw(), %err, "failed to deliver agent model observation");
+        }
+    }
+
+    async fn observe_loaded_content(
+        &mut self,
+        state_events: &mpsc::Sender<AppEvent>,
+        pane_id: PaneId,
+        agent: Option<Agent>,
+        process_exited: bool,
+        current_detection_seq: Option<u64>,
+        now: std::time::Instant,
+        content: &str,
+    ) {
+        let Some((agent, seq)) =
+            self.should_scan(agent, process_exited, current_detection_seq, now)
+        else {
+            return;
+        };
+        self.publish_if_changed(state_events, pane_id, agent, seq, now, content)
+            .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn maybe_read_and_observe(
+        &mut self,
+        state_events: &mpsc::Sender<AppEvent>,
+        pane_id: PaneId,
+        agent: Option<Agent>,
+        process_exited: bool,
+        current_detection_seq: u64,
+        now: std::time::Instant,
+        text_cache: &mut DetectionTextCache,
+        text_content_seq: &AtomicU64,
+        terminal: &PaneTerminal,
+    ) {
+        let Some((agent, seq)) =
+            self.should_scan(agent, process_exited, Some(current_detection_seq), now)
+        else {
+            return;
+        };
+        text_cache.refresh(Some(agent), text_content_seq, || {
+            terminal.detection_text_for_cache()
+        });
+        self.publish_if_changed(state_events, pane_id, agent, seq, now, &text_cache.text)
+            .await;
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AgentDetectionPublishUpdate {
     state: AgentState,
@@ -979,6 +1104,7 @@ fn spawn_basic_detection_task(
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
     self_reported_agent_active: Arc<AtomicBool>,
+    reported_known_agent: Arc<AtomicU8>,
     state_events: mpsc::Sender<AppEvent>,
 ) -> (
     tokio::task::AbortHandle,
@@ -1010,6 +1136,7 @@ fn spawn_basic_detection_task(
         let mut agent_startup_grace_until = None;
         let mut pending_idle = PendingIdleConfirmation::default();
         let mut last_codex_prompt_ready = false;
+        let mut model_observer = AgentModelObserver::default();
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
 
@@ -1056,6 +1183,7 @@ fn spawn_basic_detection_task(
                 last_screen_scan_detection_content_seq = None;
                 agent_startup_grace_until = None;
                 pending_idle.clear();
+                model_observer.reset();
                 agent_job = AgentJobTracker::default();
             }
 
@@ -1071,6 +1199,8 @@ fn spawn_basic_detection_task(
             let mut agent_changed = false;
             let mut agent = agent_presence.current_agent();
             let authority = detection_authority.load(Ordering::Acquire);
+            let reported_agent =
+                Agent::from_atomic_tag(reported_known_agent.load(Ordering::Acquire));
             report_self_reported_agent_shell_return(
                 &self_reported_agent_active,
                 pid,
@@ -1081,6 +1211,19 @@ fn spawn_basic_detection_task(
             )
             .await;
             if authority == DetectionAuthority::Program as u8 {
+                model_observer
+                    .maybe_read_and_observe(
+                        &state_events,
+                        pane_id,
+                        reported_agent,
+                        false,
+                        detection_content_seq.load(Ordering::Relaxed),
+                        now,
+                        &mut last_detection_text,
+                        &content_seq,
+                        &terminal,
+                    )
+                    .await;
                 continue;
             }
             let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
@@ -1193,6 +1336,21 @@ fn spawn_basic_detection_task(
             // The visible screen belongs to another job while the agent waits
             // in the background, so it says nothing about the agent's state.
             if (lifecycle_authority_active || agent_job.in_background()) && !process_exited {
+                if lifecycle_authority_active && !agent_job.in_background() {
+                    model_observer
+                        .maybe_read_and_observe(
+                            &state_events,
+                            pane_id,
+                            agent.or(reported_agent),
+                            false,
+                            detection_content_seq.load(Ordering::Relaxed),
+                            now,
+                            &mut last_detection_text,
+                            &content_seq,
+                            &terminal,
+                        )
+                        .await;
+                }
                 pending_idle.clear();
                 continue;
             }
@@ -1254,6 +1412,17 @@ fn spawn_basic_detection_task(
                 &mut last_codex_prompt_ready,
             )
             .await;
+            model_observer
+                .observe_loaded_content(
+                    &state_events,
+                    pane_id,
+                    agent,
+                    process_exited,
+                    current_detection_content_seq,
+                    now,
+                    content,
+                )
+                .await;
             let Some(screen_detection) = screen_detection else {
                 pending_idle.clear();
                 continue;
@@ -1572,6 +1741,7 @@ pub struct PaneRuntime {
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
     self_reported_agent_active: Arc<AtomicBool>,
+    reported_known_agent: Arc<AtomicU8>,
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
     preserve_processes_on_drop: bool,
@@ -2719,6 +2889,12 @@ impl PaneRuntime {
         };
         let detection_authority = Arc::new(AtomicU8::new(authority as u8));
         let self_reported_agent_active = Arc::new(AtomicBool::new(program_status.is_some()));
+        let reported_known_agent = Arc::new(AtomicU8::new(Agent::to_atomic_tag(
+            program_status
+                .as_ref()
+                .and_then(|status| status.agent.as_deref())
+                .and_then(crate::detect::parse_agent_label),
+        )));
         let (detect_handle, detect_reset_notify, pending_release) = spawn_basic_detection_task(
             pane_id,
             child_pid.clone(),
@@ -2727,6 +2903,7 @@ impl PaneRuntime {
             detection_content_seq.clone(),
             detection_authority.clone(),
             self_reported_agent_active.clone(),
+            reported_known_agent.clone(),
             events,
         );
 
@@ -2746,6 +2923,7 @@ impl PaneRuntime {
             detection_content_seq,
             detection_authority,
             self_reported_agent_active,
+            reported_known_agent,
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop: true,
@@ -2806,6 +2984,9 @@ impl PaneRuntime {
         let detection_content_seq = Arc::new(AtomicU64::new(0));
         let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
+        let reported_known_agent = Arc::new(AtomicU8::new(Agent::to_atomic_tag(
+            initial_state.detected_agent,
+        )));
         {
             let child_pid = child_pid.clone();
             let child_wait_completed = child_wait_completed.clone();
@@ -2933,6 +3114,7 @@ impl PaneRuntime {
             let detection_content_seq = detection_content_seq.clone();
             let detection_authority_for_task = detection_authority.clone();
             let self_reported_agent_active_for_task = self_reported_agent_active.clone();
+            let reported_known_agent_for_task = reported_known_agent.clone();
             let render_notify = render_notify.clone();
             let render_dirty = render_dirty.clone();
             let detect_reset_notify = Arc::new(Notify::new());
@@ -2964,6 +3146,7 @@ impl PaneRuntime {
                 let mut agent_startup_grace_until = None;
                 let mut pending_idle = PendingIdleConfirmation::default();
                 let mut last_codex_prompt_ready = false;
+                let mut model_observer = AgentModelObserver::default();
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
 
@@ -3018,6 +3201,7 @@ impl PaneRuntime {
                         last_visible_signal_refresh = None;
                         last_detection_text.clear();
                         last_screen_scan_detection_content_seq = None;
+                        model_observer.reset();
                         agent_startup_grace_until = None;
                         pending_idle.clear();
                         agent_job = AgentJobTracker::default();
@@ -3034,6 +3218,9 @@ impl PaneRuntime {
                     let pid = child_pid.load(Ordering::Acquire);
                     let mut agent = agent_presence.current_agent();
                     let authority = detection_authority_for_task.load(Ordering::Acquire);
+                    let reported_agent = Agent::from_atomic_tag(
+                        reported_known_agent_for_task.load(Ordering::Acquire),
+                    );
                     report_self_reported_agent_shell_return(
                         &self_reported_agent_active_for_task,
                         pid,
@@ -3051,6 +3238,19 @@ impl PaneRuntime {
                         }
                     }
                     if authority == DetectionAuthority::Program as u8 {
+                        model_observer
+                            .maybe_read_and_observe(
+                                &state_events,
+                                pane_id,
+                                reported_agent,
+                                false,
+                                detection_content_seq.load(Ordering::Relaxed),
+                                now,
+                                &mut last_detection_text,
+                                &text_content_seq,
+                                &terminal,
+                            )
+                            .await;
                         continue;
                     }
                     let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
@@ -3226,6 +3426,21 @@ impl PaneRuntime {
                     // waits in the background, so it says nothing about its state.
                     if (lifecycle_authority_active || agent_job.in_background()) && !process_exited
                     {
+                        if lifecycle_authority_active && !agent_job.in_background() {
+                            model_observer
+                                .maybe_read_and_observe(
+                                    &state_events,
+                                    pane_id,
+                                    agent.or(reported_agent),
+                                    false,
+                                    detection_content_seq.load(Ordering::Relaxed),
+                                    now,
+                                    &mut last_detection_text,
+                                    &text_content_seq,
+                                    &terminal,
+                                )
+                                .await;
+                        }
                         pending_idle.clear();
                         continue;
                     }
@@ -3289,6 +3504,17 @@ impl PaneRuntime {
                         &mut last_codex_prompt_ready,
                     )
                     .await;
+                    model_observer
+                        .observe_loaded_content(
+                            &state_events,
+                            pane_id,
+                            agent,
+                            process_exited,
+                            current_detection_content_seq,
+                            now,
+                            content,
+                        )
+                        .await;
                     let Some(screen_detection) = screen_detection else {
                         pending_idle.clear();
                         continue;
@@ -3373,6 +3599,7 @@ impl PaneRuntime {
             detection_content_seq,
             detection_authority,
             self_reported_agent_active,
+            reported_known_agent,
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop: false,
@@ -3403,6 +3630,11 @@ impl PaneRuntime {
     pub(crate) fn set_self_reported_agent_active(&self, active: bool) {
         self.self_reported_agent_active
             .store(active, Ordering::Release);
+    }
+
+    pub(crate) fn set_reported_known_agent(&self, agent: Option<Agent>) {
+        self.reported_known_agent
+            .store(Agent::to_atomic_tag(agent), Ordering::Release);
     }
 
     pub(crate) fn set_detection_authority(&self, authority: DetectionAuthority) {
@@ -4026,6 +4258,7 @@ impl PaneRuntime {
             self.detection_content_seq.clone(),
             self.detection_authority.clone(),
             self.self_reported_agent_active.clone(),
+            self.reported_known_agent.clone(),
             events,
         );
         self.detect_handle = Some(handle);
@@ -4174,6 +4407,7 @@ impl PaneRuntime {
                 detection_content_seq: Arc::new(AtomicU64::new(0)),
                 detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
                 self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+                reported_known_agent: Arc::new(AtomicU8::new(0)),
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
                 preserve_processes_on_drop: true,
@@ -5509,6 +5743,7 @@ mod tests {
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+            reported_known_agent: Arc::new(AtomicU8::new(0)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
             pane_id,
@@ -5549,6 +5784,7 @@ mod tests {
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
+            reported_known_agent: Arc::new(AtomicU8::new(0)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
             pane_id,

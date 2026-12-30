@@ -274,18 +274,13 @@ pub(super) fn agent_row(
     let tab_label = tab
         .filter(|tab| tab_count > 1 || tab.custom_label)
         .map(|tab| tab.label.as_str());
-    let agent_label = agent
-        .display_agent
-        .as_deref()
-        .or(agent.name.as_deref())
-        .or(agent.agent.as_deref())
-        .or(agent.title.as_deref());
     let labels = agent
         .state_labels
         .iter()
         .cloned()
         .collect::<HashMap<_, _>>();
     let tokens = agent.tokens.iter().cloned().collect::<HashMap<_, _>>();
+    let resolved_agent_label = resolve_sidebar_agent_label(agent, &tokens);
     let state_text = labels
         .get(status_text(agent.agent_status))
         .map(String::as_str)
@@ -304,7 +299,7 @@ pub(super) fn agent_row(
                 .title
                 .as_deref()
                 .or_else(|| pane.and_then(|pane| pane.label.as_deref())),
-            agent_label,
+            agent_label: resolved_agent_label.as_deref(),
             agent_kind_label: agent.agent.as_deref(),
             terminal_title: agent.terminal_title.as_deref(),
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
@@ -440,5 +435,109 @@ fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str 
         AgentStatus::Done => "done",
         AgentStatus::Working => "working",
         AgentStatus::Idle | AgentStatus::Unknown => "idle",
+    }
+}
+
+pub(super) fn resolve_sidebar_agent_label(
+    agent: &crate::protocol::ClientShellAgent,
+    tokens: &HashMap<String, String>,
+) -> Option<String> {
+    if let Some(display_agent) = agent.display_agent.as_deref() {
+        return Some(display_agent.to_string());
+    }
+    if let Some(model) = tokens
+        .get("model")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        if let Some(custom_name) = agent
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            let matches_harness = agent
+                .agent
+                .as_deref()
+                .is_some_and(|kind| custom_name.eq_ignore_ascii_case(kind));
+            let redundant_with_model = custom_name.eq_ignore_ascii_case(model)
+                || model
+                    .to_ascii_lowercase()
+                    .contains(&custom_name.to_ascii_lowercase());
+            if !matches_harness && !redundant_with_model {
+                return Some(format!("{model} · {custom_name}"));
+            }
+        }
+        return Some(model.to_string());
+    }
+    agent
+        .name
+        .as_deref()
+        .or(agent.agent.as_deref())
+        .or(agent.title.as_deref())
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::schema::AgentStatus;
+    use crate::protocol::ClientShellAgent;
+
+    fn sample_agent() -> ClientShellAgent {
+        ClientShellAgent {
+            pane_id: "pane_1".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_1".into(),
+            name: None,
+            display_agent: None,
+            agent: Some("agy".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Idle,
+            state_change_seq: 1,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        }
+    }
+
+    #[test]
+    fn prefers_model_token_over_harness_name_in_sidebar() {
+        let agent = sample_agent();
+        let tokens = HashMap::from([("model".to_string(), "carbon (medium)".to_string())]);
+        assert_eq!(
+            resolve_sidebar_agent_label(&agent, &tokens).as_deref(),
+            Some("carbon (medium)")
+        );
+    }
+
+    #[test]
+    fn combines_model_and_distinct_custom_agent_name() {
+        let mut agent = sample_agent();
+        agent.agent = Some("claude".into());
+        agent.name = Some("reviewer".into());
+        let tokens = HashMap::from([("model".to_string(), "opus 5.5".to_string())]);
+        assert_eq!(
+            resolve_sidebar_agent_label(&agent, &tokens).as_deref(),
+            Some("opus 5.5 · reviewer")
+        );
+
+        // Redundant nickname matching a substring of the model is omitted.
+        agent.name = Some("opus".into());
+        assert_eq!(
+            resolve_sidebar_agent_label(&agent, &tokens).as_deref(),
+            Some("opus 5.5")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_harness_when_model_token_absent() {
+        let agent = sample_agent();
+        assert_eq!(
+            resolve_sidebar_agent_label(&agent, &HashMap::new()).as_deref(),
+            Some("agy")
+        );
     }
 }

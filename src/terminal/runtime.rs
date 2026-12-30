@@ -261,6 +261,8 @@ impl TerminalRuntime {
         };
         self.0
             .set_self_reported_agent_active(terminal.self_reported_agent_active());
+        self.0
+            .set_reported_known_agent(terminal.effective_known_agent());
         self.0.set_detection_authority(authority);
     }
 
