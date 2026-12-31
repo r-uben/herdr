@@ -17,11 +17,13 @@ pub fn detect_model_from_screen(agent: Agent, content: &str) -> Option<String> {
         .take(FOOTER_SCAN_NON_EMPTY_LINES)
     {
         if let Some(candidate) = extract_progress_bar_statusline_model(raw_line)
-            .or_else(|| extract_middle_dot_footer_model(raw_line))
-            .or_else(|| extract_token_counter_footer_model(raw_line))
-            .or_else(|| extract_shortcuts_footer_model(raw_line))
+            .map(str::to_string)
+            .or_else(|| extract_middle_dot_footer_model(raw_line).map(str::to_string))
+            .or_else(|| extract_mode_model_effort_footer(raw_line))
+            .or_else(|| extract_token_counter_footer_model(raw_line).map(str::to_string))
+            .or_else(|| extract_shortcuts_footer_model(raw_line).map(str::to_string))
         {
-            if let Some(normalized) = normalize_detected_model(Some(agent), candidate) {
+            if let Some(normalized) = normalize_detected_model(Some(agent), &candidate) {
                 return Some(normalized);
             }
         }
@@ -114,11 +116,12 @@ fn extract_progress_bar_statusline_model(line: &str) -> Option<&str> {
         }
 
         let before_bar = &line[..start_idx];
-        let segment = before_bar
+        let after_pipe = before_bar
             .rsplit(['│', '┃'])
             .next()
             .unwrap_or(before_bar)
             .trim();
+        let segment = after_pipe.rsplit(" · ").next().unwrap_or(after_pipe).trim();
         let cleaned = trim_leading_decorations(segment);
         if !cleaned.is_empty() {
             return Some(cleaned);
@@ -130,6 +133,7 @@ fn extract_progress_bar_statusline_model(line: &str) -> Option<&str> {
 /// Matches `" · "`-separated footers anchored by a path or context segment, e.g.:
 /// - `  GPT-6.2 Astra xhigh · ~/repos/research/blue-economy · Critique RA pilot ex…`
 /// - `  muse-wonder-full-1.0 · max · ~/.herdr/worktrees/fiscal-ballast · YOLO`
+/// - `  deskpad · GPT-6.3-Astra xhigh · Context 78% used · feat/ipad-dashboard · Main [default]`
 fn extract_middle_dot_footer_model(line: &str) -> Option<&str> {
     let trimmed = line.trim();
     if !trimmed.contains(" · ") {
@@ -139,18 +143,23 @@ fn extract_middle_dot_footer_model(line: &str) -> Option<&str> {
     if segments.len() < 2 {
         return None;
     }
-    let has_anchor = segments[1..]
-        .iter()
-        .copied()
-        .any(looks_like_footer_path_or_context);
-    if !has_anchor {
-        return None;
+    if segments[1..].iter().copied().any(looks_like_footer_path) {
+        let first = trim_leading_decorations(segments[0]);
+        return (!first.is_empty()).then_some(first);
     }
-    let first = trim_leading_decorations(segments[0]);
-    (!first.is_empty()).then_some(first)
+    if let Some(rel_idx) = segments[1..]
+        .iter()
+        .position(|seg| looks_like_context_indicator(seg))
+    {
+        let ctx_idx = rel_idx + 1;
+        let model_idx = if ctx_idx >= 2 { ctx_idx - 1 } else { 0 };
+        let candidate = trim_leading_decorations(segments[model_idx]);
+        return (!candidate.is_empty()).then_some(candidate);
+    }
+    None
 }
 
-fn looks_like_footer_path_or_context(segment: &str) -> bool {
+fn looks_like_footer_path(segment: &str) -> bool {
     segment == "~"
         || segment.starts_with("~/")
         || segment.starts_with("~\\")
@@ -159,8 +168,66 @@ fn looks_like_footer_path_or_context(segment: &str) -> bool {
             && segment.as_bytes()[0].is_ascii_alphabetic()
             && segment.as_bytes()[1] == b':'
             && matches!(segment.as_bytes()[2], b'\\' | b'/'))
-        || segment.ends_with("% left")
-        || segment.contains("% context")
+}
+
+fn looks_like_context_indicator(segment: &str) -> bool {
+    if !segment.contains('%') {
+        return false;
+    }
+    let lower = segment.to_ascii_lowercase();
+    lower.contains("context") || lower.ends_with("% left") || lower.ends_with("% used")
+}
+
+/// Matches right-aligned `<mode> · <model> [· <effort>]` footers (e.g. native Antigravity):
+/// - `? for shortcuts                                 auto · Gemini Neon · medium`
+/// - `                                                auto · Gemini Neon · medium`
+fn extract_mode_model_effort_footer(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let right_group = rsplit_wide_space_column(trimmed).unwrap_or(trimmed);
+    if !right_group.contains(" · ") {
+        return None;
+    }
+    let segments: Vec<&str> = right_group.split(" · ").map(str::trim).collect();
+    if segments.len() < 2 || !is_agent_mode_badge(segments[0]) {
+        return None;
+    }
+    let model = trim_leading_decorations(segments[1]);
+    if model.is_empty() || looks_like_footer_path(model) {
+        return None;
+    }
+    if segments.len() >= 3 && is_effort_badge(segments[2]) {
+        return Some(format!("{model} ({})", segments[2]));
+    }
+    (segments.len() == 2).then(|| model.to_string())
+}
+
+fn is_agent_mode_badge(segment: &str) -> bool {
+    matches!(
+        segment.to_ascii_lowercase().as_str(),
+        "auto" | "plan" | "ask" | "manual" | "edit" | "code" | "yolo"
+    )
+}
+
+fn is_effort_badge(segment: &str) -> bool {
+    matches!(
+        segment.to_ascii_lowercase().as_str(),
+        "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
+}
+
+fn rsplit_wide_space_column(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = bytes.len();
+    while i >= 4 {
+        if bytes[i - 4..i] == *b"    " {
+            let right = s[i..].trim();
+            if !right.is_empty() {
+                return Some(right);
+            }
+        }
+        i -= 1;
+    }
+    None
 }
 
 /// Matches token-counter footers with right-aligned `<model> [• <effort>]`, e.g.:
@@ -456,6 +523,12 @@ mod tests {
             detect_model_from_screen(Agent::Claude, full_statusline).as_deref(),
             Some("sonnet-4-6")
         );
+
+        let dot_prefixed_statusline = "deskpad  · 4 Neon (High)  ░░░░░░░░░░░░ 0% 0  · 5h 92%\n";
+        assert_eq!(
+            detect_model_from_screen(Agent::Antigravity, dot_prefixed_statusline).as_deref(),
+            Some("4 Neon (High)")
+        );
     }
 
     #[test]
@@ -467,11 +540,33 @@ mod tests {
             Some("GPT-6.2 Astra xhigh")
         );
 
+        let codex_context_screen =
+            "› Ask Codex to do anything\n\n  deskpad · GPT-6.3-Astra xhigh · Context 78% used · feat/ipad-dashboard · Main [default]\n  ← for agents · ? for shortcuts\n";
+        assert_eq!(
+            detect_model_from_screen(Agent::Codex, codex_context_screen).as_deref(),
+            Some("GPT-6.3-Astra xhigh")
+        );
+
         let muse_screen =
             "⟩ \n  muse-wonder-full-1.0 · max · ~/.herdr/worktrees/fiscal-ballast/exp · YOLO\n";
         assert_eq!(
             detect_model_from_screen(Agent::Muse, muse_screen).as_deref(),
             Some("wonder-full-1.0")
+        );
+    }
+
+    #[test]
+    fn detects_native_mode_model_effort_footer() {
+        let agy_idle = ">\n────────────\n? for shortcuts                                    auto · Gemini Neon · medium\n";
+        assert_eq!(
+            detect_model_from_screen(Agent::Antigravity, agy_idle).as_deref(),
+            Some("Neon (medium)")
+        );
+
+        let agy_typing = "> 1\n────────────\n                                                   auto · Gemini Neon · medium\n";
+        assert_eq!(
+            detect_model_from_screen(Agent::Antigravity, agy_typing).as_deref(),
+            Some("Neon (medium)")
         );
     }
 
