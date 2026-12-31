@@ -6805,17 +6805,17 @@ mod tests {
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
         assert_eq!(
             terminal.effective_tokens().get("model").map(String::as_str),
-            Some("gpt-5.4")
+            Some("gpt 5.4")
         );
 
         // Live screen footer overrides initial argv model (e.g. after `/model`).
-        assert!(terminal.observe_detected_model(Agent::Codex, "GPT-6.2 Astra xhigh".into()));
-        assert!(!terminal.observe_detected_model(Agent::Codex, "GPT-6.2 Astra xhigh".into()));
+        assert!(terminal.observe_detected_model(Agent::Codex, "astra 6.2 (xhigh)".into()));
+        assert!(!terminal.observe_detected_model(Agent::Codex, "astra 6.2 (xhigh)".into()));
         // Wrong agent tag is ignored.
         assert!(!terminal.observe_detected_model(Agent::Claude, "opus 5.5".into()));
         assert_eq!(
             terminal.effective_tokens().get("model").map(String::as_str),
-            Some("GPT-6.2 Astra xhigh")
+            Some("astra 6.2 (xhigh)")
         );
 
         // Exiting back to shell clears detected_model and hides the model token.

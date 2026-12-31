@@ -443,39 +443,43 @@ pub(super) fn resolve_sidebar_agent_label(
     tokens: &HashMap<String, String>,
 ) -> Option<String> {
     if let Some(display_agent) = agent.display_agent.as_deref() {
-        return Some(display_agent.to_string());
+        return Some(display_agent.to_ascii_lowercase());
     }
-    if let Some(model) = tokens
+    if let Some(raw_model) = tokens
         .get("model")
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
     {
+        let canonical = agent
+            .agent
+            .as_deref()
+            .and_then(crate::detect::parse_agent_label);
+        let model = crate::detect::model::normalize_detected_model(canonical, raw_model)
+            .unwrap_or_else(|| raw_model.to_ascii_lowercase());
         if let Some(custom_name) = agent
             .name
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty())
         {
+            let lower_name = custom_name.to_ascii_lowercase();
             let matches_harness = agent
                 .agent
                 .as_deref()
-                .is_some_and(|kind| custom_name.eq_ignore_ascii_case(kind));
-            let redundant_with_model = custom_name.eq_ignore_ascii_case(model)
-                || model
-                    .to_ascii_lowercase()
-                    .contains(&custom_name.to_ascii_lowercase());
+                .is_some_and(|kind| lower_name.eq_ignore_ascii_case(kind));
+            let redundant_with_model = lower_name == model || model.contains(&lower_name);
             if !matches_harness && !redundant_with_model {
-                return Some(format!("{model} · {custom_name}"));
+                return Some(format!("{model} · {lower_name}"));
             }
         }
-        return Some(model.to_string());
+        return Some(model);
     }
     agent
         .name
         .as_deref()
         .or(agent.agent.as_deref())
         .or(agent.title.as_deref())
-        .map(str::to_string)
+        .map(str::to_ascii_lowercase)
 }
 
 #[cfg(test)]
@@ -506,10 +510,10 @@ mod tests {
     #[test]
     fn prefers_model_token_over_harness_name_in_sidebar() {
         let agent = sample_agent();
-        let tokens = HashMap::from([("model".to_string(), "carbon (medium)".to_string())]);
+        let tokens = HashMap::from([("model".to_string(), "4 Neon (High)".to_string())]);
         assert_eq!(
             resolve_sidebar_agent_label(&agent, &tokens).as_deref(),
-            Some("carbon (medium)")
+            Some("neon 4 (high)")
         );
     }
 

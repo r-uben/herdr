@@ -305,7 +305,8 @@ fn trim_leading_decorations(s: &str) -> &str {
 }
 
 /// Normalize and validate an extracted model string, stripping redundant vendor
-/// prefixes that are already conveyed by `$logo` in the sidebar.
+/// prefixes that are already conveyed by `$logo` in the sidebar, and homogenizing
+/// all model labels to lowercase `<name> [<version>] [(<effort>)]` display format.
 pub fn normalize_detected_model(agent: Option<Agent>, raw: &str) -> Option<String> {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed
@@ -316,16 +317,19 @@ pub fn normalize_detected_model(agent: Option<Agent>, raw: &str) -> Option<Strin
     }
 
     let stripped = strip_redundant_vendor_prefix(agent, trimmed);
-    let final_label = if is_plausible_model_label(stripped) {
+    let base = if is_plausible_model_label(stripped) {
         stripped
     } else {
         trimmed
     };
 
-    if final_label.chars().count() > MAX_MODEL_LABEL_CHARS {
+    let homogenized = homogenize_model_label(agent, base);
+    if !is_plausible_model_label(&homogenized)
+        || homogenized.chars().count() > MAX_MODEL_LABEL_CHARS
+    {
         return None;
     }
-    Some(final_label.to_string())
+    Some(homogenized)
 }
 
 fn strip_redundant_vendor_prefix<'a>(agent: Option<Agent>, label: &'a str) -> &'a str {
@@ -349,11 +353,21 @@ fn strip_redundant_vendor_prefix<'a>(agent: Option<Agent>, label: &'a str) -> &'
         }
     }
 
+    // `claude-` is used both by Anthropic and as a gateway prefix in Pi/shunt routes.
+    for gateway_prefix in ["claude-", "claude "] {
+        if let Some(rest) = strip_prefix_ignore_ascii_case(current, gateway_prefix) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                current = rest;
+                break;
+            }
+        }
+    }
+
     let prefixes: &[&str] = match agent {
         Some(Agent::Antigravity | Agent::Gemini) => &["gemini ", "gemini-"],
-        Some(Agent::Claude) => &["claude-", "claude "],
         Some(Agent::Muse) => &["muse-", "muse "],
-        Some(Agent::Kimi) => &["kimi-"],
+        Some(Agent::Kimi) => &["kimi-", "kimi "],
         _ => &[],
     };
     for prefix in prefixes {
@@ -365,6 +379,120 @@ fn strip_redundant_vendor_prefix<'a>(agent: Option<Agent>, label: &'a str) -> &'
         }
     }
     current
+}
+
+fn homogenize_model_label(agent: Option<Agent>, label: &str) -> String {
+    let lower = label.to_ascii_lowercase();
+    let mut body = lower.trim();
+    let mut effort: Option<String> = None;
+
+    // Extract trailing parenthesized effort badge, e.g. `neon (high)`.
+    if let Some(without_close) = body.strip_suffix(')') {
+        if let Some((prefix, inner)) = without_close.rsplit_once('(') {
+            let inner = inner.trim();
+            if is_effort_badge(inner) && !prefix.trim().is_empty() {
+                effort = Some(inner.to_string());
+                body = prefix.trim();
+            }
+        }
+    }
+
+    let mut tokens: Vec<String> = body
+        .split(|ch: char| ch.is_whitespace() || ch == '-')
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    if effort.is_none()
+        && tokens.len() >= 2
+        && tokens
+            .last()
+            .is_some_and(|last| is_effort_badge(last.as_str()))
+    {
+        effort = tokens.pop();
+    }
+
+    // Drop trailing 8-digit snapshot dates such as `20241022` or `20250514`.
+    if tokens.len() >= 2
+        && tokens
+            .last()
+            .is_some_and(|last| is_eight_digit_date(last.as_str()))
+    {
+        tokens.pop();
+    }
+
+    // On Codex, drop leading `gpt` only when a distinct alphabetic model name follows
+    // (e.g. `gpt 6.3 astra` -> `6.3 astra` -> `astra 6.3`, while `gpt 5.4` and
+    // `gpt 5.3 codex` keep `gpt`).
+    if matches!(agent, Some(Agent::Codex))
+        && tokens.first().map(String::as_str) == Some("gpt")
+        && tokens[1..]
+            .iter()
+            .any(|tok| is_distinct_model_word(tok.as_str()))
+    {
+        tokens.remove(0);
+    }
+
+    // Collapse adjacent short integer tokens into a dotted version (`fable 5 2` -> `fable 5.2`).
+    let mut merged: Vec<String> = Vec::with_capacity(tokens.len());
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        if idx + 1 < tokens.len()
+            && is_short_integer_token(&tokens[idx])
+            && is_short_integer_token(&tokens[idx + 1])
+        {
+            merged.push(format!("{}.{}", tokens[idx], tokens[idx + 1]));
+            idx += 2;
+        } else {
+            merged.push(tokens[idx].clone());
+            idx += 1;
+        }
+    }
+
+    // Homogenize `<version> <name>` (e.g. `6.3 astra`, `4 neon`, `3.5 sonnet`) to `<name> <version>`.
+    if merged.len() >= 2
+        && is_numeric_version_token(&merged[0])
+        && is_distinct_model_word(&merged[1])
+    {
+        merged.swap(0, 1);
+    }
+
+    let mut out = merged.join(" ");
+    if let Some(effort) = effort {
+        if !out.is_empty() {
+            out.push_str(" (");
+            out.push_str(&effort);
+            out.push(')');
+        }
+    }
+    out
+}
+
+fn is_short_integer_token(token: &str) -> bool {
+    (1..=2).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_eight_digit_date(token: &str) -> bool {
+    token.len() == 8 && token.starts_with("20") && token.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_numeric_version_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.bytes().any(|byte| byte.is_ascii_digit())
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        && !token.starts_with('.')
+        && !token.ends_with('.')
+}
+
+fn is_distinct_model_word(token: &str) -> bool {
+    token.len() >= 2
+        && token.chars().all(|ch| ch.is_ascii_alphabetic())
+        && !matches!(
+            token,
+            "mini" | "nano" | "pro" | "flash" | "lite" | "ultra" | "turbo" | "codex"
+        )
 }
 
 fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -521,13 +649,13 @@ mod tests {
         let full_statusline = " herdr (feat/ui) │ claude-sonnet-4-6  ━━━━──── 50% 100k │ $1.2";
         assert_eq!(
             detect_model_from_screen(Agent::Claude, full_statusline).as_deref(),
-            Some("sonnet-4-6")
+            Some("sonnet 4.6")
         );
 
         let dot_prefixed_statusline = "deskpad  · 4 Neon (High)  ░░░░░░░░░░░░ 0% 0  · 5h 92%\n";
         assert_eq!(
             detect_model_from_screen(Agent::Antigravity, dot_prefixed_statusline).as_deref(),
-            Some("4 Neon (High)")
+            Some("neon 4 (high)")
         );
     }
 
@@ -537,21 +665,21 @@ mod tests {
             "› Ask anything\n\n  GPT-6.2 Astra xhigh · ~/repos/research/blue-economy · Critique RA pilot\n";
         assert_eq!(
             detect_model_from_screen(Agent::Codex, codex_screen).as_deref(),
-            Some("GPT-6.2 Astra xhigh")
+            Some("astra 6.2 (xhigh)")
         );
 
         let codex_context_screen =
             "› Ask Codex to do anything\n\n  deskpad · GPT-6.3-Astra xhigh · Context 78% used · feat/ipad-dashboard · Main [default]\n  ← for agents · ? for shortcuts\n";
         assert_eq!(
             detect_model_from_screen(Agent::Codex, codex_context_screen).as_deref(),
-            Some("GPT-6.3-Astra xhigh")
+            Some("astra 6.3 (xhigh)")
         );
 
         let muse_screen =
             "⟩ \n  muse-wonder-full-1.0 · max · ~/.herdr/worktrees/fiscal-ballast/exp · YOLO\n";
         assert_eq!(
             detect_model_from_screen(Agent::Muse, muse_screen).as_deref(),
-            Some("wonder-full-1.0")
+            Some("wonder full 1.0")
         );
     }
 
@@ -560,13 +688,13 @@ mod tests {
         let agy_idle = ">\n────────────\n? for shortcuts                                    auto · Gemini Neon · medium\n";
         assert_eq!(
             detect_model_from_screen(Agent::Antigravity, agy_idle).as_deref(),
-            Some("Neon (medium)")
+            Some("neon (medium)")
         );
 
         let agy_typing = "> 1\n────────────\n                                                   auto · Gemini Neon · medium\n";
         assert_eq!(
             detect_model_from_screen(Agent::Antigravity, agy_typing).as_deref(),
-            Some("Neon (medium)")
+            Some("neon (medium)")
         );
     }
 
@@ -576,7 +704,7 @@ mod tests {
             "↑186k ↓238k R6.9M W495k CH99.6% 91.1%/66k (auto)   claude-qwen4-35b-local • medium\n";
         assert_eq!(
             detect_model_from_screen(Agent::Pi, pi_screen).as_deref(),
-            Some("claude-qwen4-35b-local")
+            Some("qwen4 35b local")
         );
     }
 
@@ -599,17 +727,43 @@ mod tests {
         ];
         assert_eq!(
             detect_model_from_argv(Some(Agent::Codex), &direct).as_deref(),
-            Some("gpt-5.4")
+            Some("gpt 5.4")
+        );
+
+        let codex_generic_suffix = vec![
+            "codex".to_string(),
+            "-m".to_string(),
+            "gpt-5.3-codex".to_string(),
+        ];
+        assert_eq!(
+            detect_model_from_argv(Some(Agent::Codex), &codex_generic_suffix).as_deref(),
+            Some("gpt 5.3 codex")
+        );
+
+        let agy_slug = vec!["agy".to_string(), "--model=gemini-4-neon-high".to_string()];
+        assert_eq!(
+            detect_model_from_argv(Some(Agent::Antigravity), &agy_slug).as_deref(),
+            Some("neon 4 (high)")
+        );
+
+        let dated_claude = vec![
+            "claude".to_string(),
+            "--model".to_string(),
+            "claude-3-5-sonnet-20241022".to_string(),
+        ];
+        assert_eq!(
+            detect_model_from_argv(Some(Agent::Claude), &dated_claude).as_deref(),
+            Some("sonnet 3.5")
         );
 
         let shell_wrapped = vec![
             "/bin/zsh".to_string(),
             "-lc".to_string(),
-            "exec kimi --model 'kimi-code/k2.5' --yolo".to_string(),
+            "exec kimi --model 'kimi-code/k3.1-pro' --yolo".to_string(),
         ];
         assert_eq!(
             detect_model_from_argv(Some(Agent::Kimi), &shell_wrapped).as_deref(),
-            Some("k2.5")
+            Some("k3.1 pro")
         );
     }
 }
